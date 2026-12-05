@@ -1,0 +1,63 @@
+name: Build Tiara
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:release-v6.1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: 78/xiaozhi-esp32
+          ref: 64fce182127080bcb7854c13206dc37a60ccd217
+      - name: Ubah pin dan layar
+        shell: bash
+        run: |
+          cat > /tmp/ubah.py <<'PY'
+          import json, re
+          d = "main/boards/bread-compact-wifi-lcd/"
+          def ganti(f, lama, baru):
+              s = open(d + f).read()
+              assert lama in s, "Tidak ketemu: " + lama
+              open(d + f, "w").write(s.replace(lama, baru, 1))
+          for nama, pin in (("UP", 10), ("DOWN", 11), ):
+              f = d + "config.h"
+              s, n = re.subn(rf"(#define VOLUME_{nama}_BUTTON_GPIO\s+)\S+", rf"\g<1>GPIO_NUM_{pin}", open(f).read())
+              assert n == 1
+              open(f, "w").write(s)
+          c = "compact_wifi_board_lcd.cc"
+          ganti(c, '#include "config.h"', '#include "config.h"\n#include "assets/lang_config.h"')
+          ganti(c, "Button boot_button_;", "Button boot_button_;\n    Button talk_button_;\n    Button up_button_;\n    Button down_button_;")
+          ganti(c, "boot_button_(BOOT_BUTTON_GPIO) {", "boot_button_(BOOT_BUTTON_GPIO), talk_button_(GPIO_NUM_19),\n        up_button_(VOLUME_UP_BUTTON_GPIO), down_button_(VOLUME_DOWN_BUTTON_GPIO) {")
+          ganti(c, "void InitializeButtons() {\n", """void InitializeButtons() {
+                  talk_button_.OnClick([]() { Application::GetInstance().ToggleChatState(); });
+                  up_button_.OnClick([this]() { UbahVolume(10); });
+                  down_button_.OnClick([this]() { UbahVolume(-10); });
+          """)
+          ganti(c, "void InitializeButtons() {", """void UbahVolume(int langkah) {
+                  auto codec = GetAudioCodec();
+                  int v = codec->output_volume() + langkah;
+                  v = v > 100 ? 100 : (v < 0 ? 0 : v);
+                  codec->SetOutputVolume(v);
+                  GetDisplay()->ShowNotification(Lang::Strings::VOLUME + std::to_string(v));
+              }
+
+              void InitializeButtons() {""")
+          cfg = json.load(open(d + "config.json"))
+          cfg["type"] = "tiara-lcd"
+          cfg["builds"] = [{"name": "tiara-lcd", "sdkconfig_append": ["CONFIG_LCD_ST7735_128X160=y"]}]
+          json.dump(cfg, open(d + "config.json", "w"), indent=4)
+          PY
+          python3 /tmp/ubah.py
+      - name: Build
+        shell: bash
+        run: |
+          source "$IDF_PATH/export.sh"
+          python scripts/build.py bread-compact-wifi-lcd --name tiara-lcd --language id-ID --wake-word wn9_sophia_tts
+      - uses: actions/upload-artifact@v7
+        with:
+          name: firmware-tiara
+          path: build/merged-binary.bin
+          if-no-files-found: error
+          

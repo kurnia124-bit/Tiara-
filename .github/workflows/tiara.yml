@@ -11,81 +11,356 @@ jobs:
         with:
           repository: 78/xiaozhi-esp32
           ref: 64fce182127080bcb7854c13206dc37a60ccd217
-      - name: Ubah pin dan layar
+      - name: Tambah fitur Tiara
         shell: bash
         run: |
-          cat > /tmp/ubah.py <<'PY'
-          import json, re
-          d = "main/boards/bread-compact-wifi-lcd/"
-          def ganti(f, lama, baru):
-              s = open(d + f).read()
-              assert lama in s, "Tidak ketemu: " + lama
-              open(d + f, "w").write(s.replace(lama, baru, 1))
-          for nama, pin in (("UP", 10), ("DOWN", 11), ):
-              f = d + "config.h"
-              s, n = re.subn(rf"(#define VOLUME_{nama}_BUTTON_GPIO\s+)\S+", rf"\g<1>GPIO_NUM_{pin}", open(f).read())
-              assert n == 1
-              open(f, "w").write(s)
-          c = "compact_wifi_board_lcd.cc"
-          ganti(c, '#include "config.h"', '#include "config.h"\n#include "assets/lang_config.h"')
-          ganti(c, "Button boot_button_;", "Button boot_button_;\n    Button talk_button_;\n    Button up_button_;\n    Button down_button_;")
-          ganti(c, "boot_button_(BOOT_BUTTON_GPIO) {", "boot_button_(BOOT_BUTTON_GPIO), talk_button_(GPIO_NUM_12),\n        up_button_(VOLUME_UP_BUTTON_GPIO), down_button_(VOLUME_DOWN_BUTTON_GPIO) {")
-          ganti(c, "void InitializeButtons() {\n", """void InitializeButtons() {
-                  talk_button_.OnClick([]() { Application::GetInstance().ToggleChatState(); });
-                  up_button_.OnClick([this]() { UbahVolume(10); });
-                  down_button_.OnClick([this]() { UbahVolume(-10); });
-          """)
-          ganti(c, "void InitializeButtons() {", """void UbahVolume(int langkah) {
-                  auto codec = GetAudioCodec();
-                  int v = codec->output_volume() + langkah;
-                  v = v > 100 ? 100 : (v < 0 ? 0 : v);
-                  codec->SetOutputVolume(v);
-                  GetDisplay()->ShowNotification(Lang::Strings::VOLUME + std::to_string(v));
+          set -e
+          cat > main/boards/bread-compact-wifi-lcd/screensaver_render.h <<'CPP1'
+          // Penggambar layar idle bergaya pixel-art retro (tanpa ketergantungan ESP/LVGL).
+          #pragma once
+
+          #include <cstdint>
+          #include <cstdio>
+          #include <cstring>
+
+          namespace saver {
+
+          struct State {
+              bool has_time = false;
+              int hour = 0, min = 0, sec = 0;
+              int wday = 0, mday = 1, mon = 0;   // wday: 0 = Minggu, mon: 0 = Januari
+              bool has_weather = false;
+              int temp = 0;
+              int code = 0;                      // kode cuaca WMO
+              bool is_day = true;
+          };
+
+          inline uint16_t Rgb(uint8_t r, uint8_t g, uint8_t b) {
+              return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+          }
+
+          class Canvas {
+          public:
+              Canvas(uint16_t* buf, int w, int h, int ox, int oy) : buf_(buf), w_(w), h_(h), ox_(ox), oy_(oy) {}
+              void Px(int x, int y, uint16_t c) {
+                  x += ox_;
+                  y += oy_;
+                  if (x < 0 || y < 0 || x >= w_ || y >= h_) return;
+                  buf_[y * w_ + x] = c;
+              }
+              void Rect(int x, int y, int w, int h, uint16_t c) {
+                  for (int j = 0; j < h; j++)
+                      for (int i = 0; i < w; i++) Px(x + i, y + j, c);
+              }
+          private:
+              uint16_t* buf_;
+              int w_, h_, ox_, oy_;
+          };
+
+          struct Glyph { char ch; const char* rows; };  // 7 baris x 5 kolom
+
+          #define G7(a, b, c, d, e, f, g) a b c d e f g
+          static const Glyph kGlyphs[] = {
+              {'0', G7(".XXX.", "X...X", "X..XX", "X.X.X", "XX..X", "X...X", ".XXX.")},
+              {'1', G7("..X..", ".XX..", "..X..", "..X..", "..X..", "..X..", ".XXX.")},
+              {'2', G7(".XXX.", "X...X", "....X", "...X.", "..X..", ".X...", "XXXXX")},
+              {'3', G7(".XXX.", "X...X", "....X", "..XX.", "....X", "X...X", ".XXX.")},
+              {'4', G7("...X.", "..XX.", ".X.X.", "X..X.", "XXXXX", "...X.", "...X.")},
+              {'5', G7("XXXXX", "X....", "XXXX.", "....X", "....X", "X...X", ".XXX.")},
+              {'6', G7("..XX.", ".X...", "X....", "XXXX.", "X...X", "X...X", ".XXX.")},
+              {'7', G7("XXXXX", "....X", "...X.", "..X..", ".X...", ".X...", ".X...")},
+              {'8', G7(".XXX.", "X...X", "X...X", ".XXX.", "X...X", "X...X", ".XXX.")},
+              {'9', G7(".XXX.", "X...X", "X...X", ".XXXX", "....X", "...X.", ".XX..")},
+              {'A', G7(".XXX.", "X...X", "X...X", "XXXXX", "X...X", "X...X", "X...X")},
+              {'B', G7("XXXX.", "X...X", "X...X", "XXXX.", "X...X", "X...X", "XXXX.")},
+              {'C', G7(".XXX.", "X...X", "X....", "X....", "X....", "X...X", ".XXX.")},
+              {'D', G7("XXXX.", "X...X", "X...X", "X...X", "X...X", "X...X", "XXXX.")},
+              {'E', G7("XXXXX", "X....", "X....", "XXXX.", "X....", "X....", "XXXXX")},
+              {'F', G7("XXXXX", "X....", "X....", "XXXX.", "X....", "X....", "X....")},
+              {'G', G7(".XXX.", "X...X", "X....", "X.XXX", "X...X", "X...X", ".XXXX")},
+              {'H', G7("X...X", "X...X", "X...X", "XXXXX", "X...X", "X...X", "X...X")},
+              {'I', G7(".XXX.", "..X..", "..X..", "..X..", "..X..", "..X..", ".XXX.")},
+              {'J', G7("..XXX", "...X.", "...X.", "...X.", "...X.", "X..X.", ".XX..")},
+              {'K', G7("X...X", "X..X.", "X.X..", "XX...", "X.X..", "X..X.", "X...X")},
+              {'L', G7("X....", "X....", "X....", "X....", "X....", "X....", "XXXXX")},
+              {'M', G7("X...X", "XX.XX", "X.X.X", "X.X.X", "X...X", "X...X", "X...X")},
+              {'N', G7("X...X", "X...X", "XX..X", "X.X.X", "X..XX", "X...X", "X...X")},
+              {'O', G7(".XXX.", "X...X", "X...X", "X...X", "X...X", "X...X", ".XXX.")},
+              {'P', G7("XXXX.", "X...X", "X...X", "XXXX.", "X....", "X....", "X....")},
+              {'Q', G7(".XXX.", "X...X", "X...X", "X...X", "X.X.X", "X..X.", ".XX.X")},
+              {'R', G7("XXXX.", "X...X", "X...X", "XXXX.", "X.X..", "X..X.", "X...X")},
+              {'S', G7(".XXXX", "X....", "X....", ".XXX.", "....X", "....X", "XXXX.")},
+              {'T', G7("XXXXX", "..X..", "..X..", "..X..", "..X..", "..X..", "..X..")},
+              {'U', G7("X...X", "X...X", "X...X", "X...X", "X...X", "X...X", ".XXX.")},
+              {'V', G7("X...X", "X...X", "X...X", "X...X", "X...X", ".X.X.", "..X..")},
+              {'W', G7("X...X", "X...X", "X...X", "X.X.X", "X.X.X", "XX.XX", "X...X")},
+              {'X', G7("X...X", "X...X", ".X.X.", "..X..", ".X.X.", "X...X", "X...X")},
+              {'Y', G7("X...X", "X...X", ".X.X.", "..X..", "..X..", "..X..", "..X..")},
+              {'Z', G7("XXXXX", "....X", "...X.", "..X..", ".X...", "X....", "XXXXX")},
+              {':', G7(".....", "..X..", "..X..", ".....", "..X..", "..X..", ".....")},
+              {'.', G7(".....", ".....", ".....", ".....", ".....", ".XX..", ".XX..")},
+              {'-', G7(".....", ".....", ".....", "XXXXX", ".....", ".....", ".....")},
+              {'%', G7("XX..X", "XX..X", "...X.", "..X..", ".X...", "X..XX", "X..XX")},
+              {'^', G7(".XX..", "X..X.", "X..X.", ".XX..", ".....", ".....", ".....")},  // derajat
+              {' ', G7(".....", ".....", ".....", ".....", ".....", ".....", ".....")},
+          };
+          #undef G7
+
+          inline const char* FindGlyph(char c) {
+              for (const auto& g : kGlyphs)
+                  if (g.ch == c) return g.rows;
+              return nullptr;
+          }
+
+          inline void DrawChar(Canvas& cv, char c, int x, int y, int scale, uint16_t color) {
+              const char* rows = FindGlyph(c);
+              if (rows == nullptr) return;
+              for (int r = 0; r < 7; r++)
+                  for (int k = 0; k < 5; k++)
+                      if (rows[r * 5 + k] == 'X') cv.Rect(x + k * scale, y + r * scale, scale, scale, color);
+          }
+
+          inline int TextWidth(const char* s, int scale) {
+              int n = (int)strlen(s);
+              return n == 0 ? 0 : n * 6 * scale - scale;
+          }
+
+          inline void DrawText(Canvas& cv, const char* s, int x, int y, int scale, uint16_t color, uint16_t shadow = 0, bool has_shadow = false) {
+              if (has_shadow) {
+                  int sx = x;
+                  for (const char* p = s; *p; p++, sx += 6 * scale) DrawChar(cv, *p, sx + 1, y + 1, scale, shadow);
+              }
+              for (const char* p = s; *p; p++, x += 6 * scale) DrawChar(cv, *p, x, y, scale, color);
+          }
+
+          inline void DrawCentered(Canvas& cv, const char* s, int cx, int y, int scale, uint16_t color, uint16_t shadow = 0, bool has_shadow = false) {
+              DrawText(cv, s, cx - TextWidth(s, scale) / 2, y, scale, color, shadow, has_shadow);
+          }
+
+          // ---- Sprite 16x16 ----
+          static const char* const kSun[16] = {
+              ".......OO.......", ".......OO.......", "..O....OO....O..", "...O........O...",
+              "......YYYY......", ".....YYYYYY.....", "....YYYYYYYY....", "OO..YYYYYYYY..OO",
+              "OO..YYYYYYYY..OO", "....YYYYYYYY....", ".....YYYYYY.....", "......YYYY......",
+              "...O........O...", "..O....OO....O..", ".......OO.......", ".......OO.......",
+          };
+          static const char* const kCloud[16] = {
+              "................", "................", "................", "......WWWW......",
+              ".....WWWWWW.WW..", "....WWWWWWWWWWW.", "..WWWWWWWWWWWWWW", ".WWWWWWWWWWWWWWW",
+              ".WWWWWWWWWWWWWWW", ".WWWWWWWWWWWWWWW", "..GGGGGGGGGGGGG.", "................",
+              "................", "................", "................", "................",
+          };
+          static const char* const kCloudHigh[16] = {  // awan lebih ke atas (untuk hujan / petir)
+              "................", "......WWWW......", ".....WWWWWW.WW..", "....WWWWWWWWWWW.",
+              "..WWWWWWWWWWWWWW", ".WWWWWWWWWWWWWWW", ".WWWWWWWWWWWWWWW", ".WWWWWWWWWWWWWWW",
+              "..GGGGGGGGGGGGG.", "................", "................", "................",
+              "................", "................", "................", "................",
+          };
+          static const char* const kStormCloud[16] = {
+              "................", "......DDDD......", ".....DDDDDD.DD..", "....DDDDDDDDDDD.",
+              "..DDDDDDDDDDDDDD", ".DDDDDDDDDDDDDDD", ".DDDDDDDDDDDDDDD", ".DDDDDDDDDDDDDDD",
+              "..KKKKKKKKKKKKK.", "................", "................", "................",
+              "................", "................", "................", "................",
+          };
+          static const char* const kBolt[16] = {
+              "................", "................", "................", "................",
+              "................", "................", "................", "................",
+              ".......LLL......", "......LLL.......", ".....LLLLLL.....", ".......LL.......",
+              "......LL........", ".....L..........", "................", "................",
+          };
+          static const char* const kPartlySun[16] = {  // matahari kecil di kanan atas
+              ".........O......", "..O......O....O.", "...O..YYYY..O...", ".....YYYYYY.....",
+              "....YYYYYYYY.OO.", "...YYYYYYYYY.OO.", "...YYYYYYYYY....", "....YYYYYYYY....",
+              "................", "................", "................", "................",
+              "................", "................", "................", "................",
+          };
+          static const char* const kPartlyCloud[16] = {
+              "................", "................", "................", "................",
+              "................", "................", "................", "........WWW.....",
+              ".......WWWWWW...", ".....WWWWWWWWW..", "...WWWWWWWWWWWW.", "..WWWWWWWWWWWWW.",
+              "..WWWWWWWWWWWWW.", "...GGGGGGGGGGG..", "................", "................",
+          };
+
+          inline uint16_t SpriteColor(char c, int phase) {
+              switch (c) {
+                  case 'Y': return Rgb(0xFF, 0xD2, 0x3F);
+                  case 'O': return phase ? Rgb(0xFF, 0xC8, 0x6B) : Rgb(0xFF, 0x8C, 0x1A);
+                  case 'W': return Rgb(0xF2, 0xF6, 0xFF);
+                  case 'G': return Rgb(0x9A, 0xA8, 0xC8);
+                  case 'D': return Rgb(0x6E, 0x78, 0x99);
+                  case 'K': return Rgb(0x45, 0x4D, 0x6B);
+                  case 'B': return Rgb(0x4D, 0xB0, 0xFF);
+                  case 'L': return Rgb(0xFF, 0xF2, 0x70);
+                  case 'M': return Rgb(0xF4, 0xEC, 0xA8);
+                  default: return 0;
+              }
+          }
+
+          inline void DrawSprite(Canvas& cv, const char* const rows[16], int x, int y, int scale, int phase) {
+              for (int r = 0; r < 16; r++)
+                  for (int k = 0; k < 16; k++) {
+                      char c = rows[r][k];
+                      if (c != '.') cv.Rect(x + k * scale, y + r * scale, scale, scale, SpriteColor(c, phase));
+                  }
+          }
+
+          inline void DrawMoon(Canvas& cv, int x, int y, int scale, int phase) {
+              for (int r = 0; r < 16; r++)
+                  for (int k = 0; k < 16; k++) {
+                      float dx = k - 7.5f, dy = r - 7.5f;
+                      float ex = k - 10.5f, ey = r - 5.5f;
+                      bool body = dx * dx + dy * dy <= 6.5f * 6.5f;
+                      bool cut = ex * ex + ey * ey <= 5.6f * 5.6f;
+                      if (body && !cut) cv.Rect(x + k * scale, y + r * scale, scale, scale, SpriteColor('M', 0));
+                  }
+              uint16_t star = phase ? Rgb(0xFF, 0xFF, 0xFF) : Rgb(0xA0, 0xB0, 0xD8);
+              cv.Rect(x + 12 * scale, y + 9 * scale, scale, scale, star);
+              cv.Rect(x + 14 * scale, y + 2 * scale, scale, scale, phase ? Rgb(0xA0, 0xB0, 0xD8) : Rgb(0xFF, 0xFF, 0xFF));
+          }
+
+          inline void DrawDrops(Canvas& cv, int x, int y, int scale, int phase, int count) {
+              static const int kX[5] = {3, 7, 11, 5, 9};
+              static const int kY[5] = {10, 9, 10, 13, 12};
+              uint16_t c = SpriteColor('B', 0);
+              for (int i = 0; i < count && i < 5; i++) {
+                  int dy = (kY[i] + (phase ? 1 : 0)) * scale;
+                  cv.Rect(x + kX[i] * scale, y + dy, scale, 2 * scale, c);
+              }
+          }
+
+          enum class Icon { Sun, Moon, Partly, Cloud, Fog, Drizzle, Rain, Storm };
+
+          struct Weather { Icon icon; const char* text; };
+
+          inline Weather Describe(int code, bool is_day) {
+              if (code == 0 || code == 1) return {is_day ? Icon::Sun : Icon::Moon, "CERAH"};
+              if (code == 2) return {Icon::Partly, "BERAWAN"};
+              if (code == 3) return {Icon::Cloud, "MENDUNG"};
+              if (code == 45 || code == 48) return {Icon::Fog, "BERKABUT"};
+              if (code >= 51 && code <= 57) return {Icon::Drizzle, "GERIMIS"};
+              if ((code >= 61 && code <= 67) || (code >= 80 && code <= 82)) return {Icon::Rain, "HUJAN"};
+              if (code >= 95) return {Icon::Storm, "PETIR"};
+              return {Icon::Cloud, "MENDUNG"};
+          }
+
+          inline void DrawIcon(Canvas& cv, Icon icon, int x, int y, int scale, int phase) {
+              switch (icon) {
+                  case Icon::Sun: DrawSprite(cv, kSun, x, y, scale, phase); break;
+                  case Icon::Moon: DrawMoon(cv, x, y, scale, phase); break;
+                  case Icon::Partly:
+                      DrawSprite(cv, kPartlySun, x, y, scale, phase);
+                      DrawSprite(cv, kPartlyCloud, x, y, scale, phase);
+                      break;
+                  case Icon::Cloud: DrawSprite(cv, kCloud, x, y, scale, phase); break;
+                  case Icon::Fog:
+                      for (int i = 0; i < 4; i++) {
+                          int len = (i % 2 == 0) ? 12 : 10;
+                          int off = (i % 2 == 0) ? 2 : 3 + phase;
+                          cv.Rect(x + off * scale, y + (3 + i * 3) * scale, len * scale, scale, SpriteColor('G', 0));
+                      }
+                      break;
+                  case Icon::Drizzle:
+                      DrawSprite(cv, kCloudHigh, x, y, scale, phase);
+                      DrawDrops(cv, x, y, scale, phase, 3);
+                      break;
+                  case Icon::Rain:
+                      DrawSprite(cv, kCloudHigh, x, y, scale, phase);
+                      DrawDrops(cv, x, y, scale, phase, 5);
+                      break;
+                  case Icon::Storm:
+                      DrawSprite(cv, kStormCloud, x, y, scale, phase);
+                      if (phase == 0) DrawSprite(cv, kBolt, x, y, scale, phase);
+                      break;
+              }
+          }
+
+          inline void Render(uint16_t* buf, int w, int h, const State& st) {
+              const uint16_t bg1 = Rgb(0x0B, 0x10, 0x26);
+              const uint16_t bg2 = Rgb(0x0E, 0x14, 0x30);  // garis halus ala layar CRT
+              for (int y = 0; y < h; y++) {
+                  uint16_t c = (y & 1) ? bg2 : bg1;
+                  for (int x = 0; x < w; x++) buf[y * w + x] = c;
               }
 
-              void InitializeButtons() {""")
-          # Baterai: GPIO 1, pembagi tegangan 100k + 100k
-          ganti(c, '#include "config.h"', '#include "config.h"\n#include "adc_battery_monitor.h"')
-          ganti(c, "virtual Led* GetLed() override {", """virtual bool GetBatteryLevel(int& level, bool& charging, bool& discharging) override {
-                  static AdcBatteryMonitor baterai(ADC_UNIT_1, ADC_CHANNEL_0, 100000, 100000);
-                  charging = baterai.IsCharging();
-                  discharging = baterai.IsDischarging();
-                  level = baterai.GetBatteryLevel();
-                  return true;
+              // Tata letak dirancang untuk 128x160, diletakkan di tengah.
+              const int W = 128, H = 160;
+              Canvas cv(buf, w, h, (w - W) / 2, (h - H) / 2);
+              const int cx = W / 2;
+              const int phase = st.sec & 1;
+
+              const uint16_t frame = Rgb(0x2E, 0x4A, 0x9A);
+              const uint16_t amber = Rgb(0xFF, 0xB0, 0x00), amber_sh = Rgb(0x6B, 0x3D, 0x00);
+              const uint16_t cyan = Rgb(0x5A, 0xE0, 0xFF), cyan_sh = Rgb(0x10, 0x4A, 0x66);
+              const uint16_t pink = Rgb(0xFF, 0x6E, 0xC7), pink_sh = Rgb(0x66, 0x1F, 0x4D);
+              const uint16_t white = Rgb(0xF2, 0xF6, 0xFF), white_sh = Rgb(0x30, 0x38, 0x58);
+
+              // Bingkai dua lapis dengan sudut
+              cv.Rect(2, 2, W - 4, 1, frame);
+              cv.Rect(2, H - 3, W - 4, 1, frame);
+              cv.Rect(2, 2, 1, H - 4, frame);
+              cv.Rect(W - 3, 2, 1, H - 4, frame);
+              cv.Rect(0, 0, 5, 1, pink);  cv.Rect(0, 0, 1, 5, pink);
+              cv.Rect(W - 5, 0, 5, 1, pink); cv.Rect(W - 1, 0, 1, 5, pink);
+              cv.Rect(0, H - 1, 5, 1, pink); cv.Rect(0, H - 5, 1, 5, pink);
+              cv.Rect(W - 5, H - 1, 5, 1, pink); cv.Rect(W - 1, H - 5, 1, 5, pink);
+
+              // Kota
+              DrawCentered(cv, "CIANJUR", cx, 9, 2, pink, pink_sh, true);
+
+              // Cuaca: ikon 32x32 di kiri, suhu di kanan
+              if (st.has_weather) {
+                  Weather wd = Describe(st.code, st.is_day);
+                  char t[8];
+                  int tv = st.temp;
+                  if (tv < -9) tv = -9;
+                  if (tv > 99) tv = 99;
+                  snprintf(t, sizeof(t), "%d", tv);
+                  // lebar total: ikon 32 + jarak 6 + angka (scale 3) + derajat (scale 2) + C (scale 3)
+                  int num_w = TextWidth(t, 3);
+                  int total = 32 + 6 + num_w + 2 + 12 + 2 + 15;
+                  int x0 = cx - total / 2;
+                  DrawIcon(cv, wd.icon, x0, 28, 2, phase);
+                  int tx = x0 + 32 + 6;
+                  DrawText(cv, t, tx, 36, 3, white, white_sh, true);
+                  DrawText(cv, "^", tx + num_w + 2, 34, 2, white, white_sh, true);
+                  DrawText(cv, "C", tx + num_w + 2 + 12 + 2, 36, 3, white, white_sh, true);
+                  DrawCentered(cv, wd.text, cx, 66, 2, cyan, cyan_sh, true);
+              } else {
+                  DrawCentered(cv, "CUACA --", cx, 40, 2, cyan, cyan_sh, true);
+                  DrawCentered(cv, "MEMUAT", cx, 58, 2, cyan, cyan_sh, true);
               }
 
-              virtual Led* GetLed() override {""")
-          # Angka persen di samping ikon baterai
-          f = "main/display/lvgl_display/lvgl_display.cc"
-          s = open(f).read()
-          lama = "if (board.GetBatteryLevel(battery_level, charging, discharging)) {"
-          assert s.count(lama) == 1, "Tidak ketemu bagian baterai"
-          baru = lama + """
-                      {
-                          DisplayLockGuard lock(this);
-                          static lv_obj_t* persen = nullptr;
-                          if (persen == nullptr && battery_label_ != nullptr) {
-                              persen = lv_label_create(lv_obj_get_parent(battery_label_));
-                          }
-                          if (persen != nullptr) {
-                              lv_label_set_text_fmt(persen, "%d%%", battery_level);
-                          }
-                      }"""
-          open(f, "w").write(s.replace(lama, baru))
-          cfg = json.load(open(d + "config.json"))
-          cfg["type"] = "tiara-lcd"
-          cfg["builds"] = [{"name": "tiara-lcd", "sdkconfig_append": ["CONFIG_LCD_ST7735_128X160=y"]}]
-          json.dump(cfg, open(d + "config.json", "w"), indent=4)
-          PY
-          python3 /tmp/ubah.py
-      - name: Build
-        shell: bash
-        run: |
-          source "$IDF_PATH/export.sh"
-          python scripts/build.py bread-compact-wifi-lcd --name tiara-lcd --language id-ID --wake-word wn9_sophia_tts
-      - uses: actions/upload-artifact@v7
-        with:
-          name: firmware-tiara
-          path: build/merged-binary.bin
-          if-no-files-found: error
-          
+              // Garis pemisah putus-putus
+              for (int x = 10; x < W - 10; x += 4) cv.Rect(x, 88, 2, 1, frame);
+
+              // Jam besar (skala 4): "HH:MM"
+              char hm[3][8] = {"--", ":", "--"};
+              if (st.has_time) {
+                  snprintf(hm[0], sizeof(hm[0]), "%02d", st.hour % 100);
+                  snprintf(hm[2], sizeof(hm[2]), "%02d", st.min % 100);
+              }
+              const int sc = 4;
+              int adv = 6 * sc;                    // lebar satu karakter + celah
+              int total_w = 5 * adv - sc;
+              int x = cx - total_w / 2;
+              const int y = 96;
+              DrawText(cv, hm[0], x, y, sc, amber, amber_sh, true);
+              if (phase == 0 || !st.has_time) DrawText(cv, ":", x + 2 * adv, y, sc, amber, amber_sh, true);
+              DrawText(cv, hm[2], x + 3 * adv, y, sc, amber, amber_sh, true);
+
+              // Tanggal
+              static const char* const kDays[7] = {"MIN", "SEN", "SEL", "RAB", "KAM", "JUM", "SAB"};
+              static const char* const kMonths[12] = {"JAN", "FEB", "MAR", "APR", "MEI", "JUN", "JUL", "AGU", "SEP", "OKT", "NOV", "DES"};
+              if (st.has_time) {
+                  char d[16];
+                  snprintf(d, sizeof(d), "%s %02d %s", kDays[((st.wday % 7) + 7) % 7], st.mday % 100, kMonths[((st.mon % 12) + 12) % 12]);
+                  DrawCentered(cv, d, cx, 134, 2, cyan, cyan_sh, true);
+              } else {
+                  DrawCentered(cv, "WAKTU --", cx, 134, 2, cyan, cyan_sh, true);
+              }
+          }
+
+          }  // namespace saver
+          CPP1
+          cat > main/boards/bread-compact-wifi-lcd/screensaver.h <<'CPP2'
+          #p

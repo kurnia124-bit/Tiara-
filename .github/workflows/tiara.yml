@@ -4,6 +4,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     container:
       image: espressif/idf:release-v6.1
     steps:
@@ -360,7 +362,1062 @@ jobs:
               }
           }
 
+
+          // ---- Layar alarm / pengingat ----
+          static const char* const kBell[16] = {
+              ".......YY.......", "......YYYY......", ".....YYYYYY.....", "....YYYYYYYY....",
+              "....YYYYYYYY....", "....YYYYYYYY....", "...YYYYYYYYYY...", "...YYYYYYYYYY...",
+              "..YYYYYYYYYYYY..", "..YYYYYYYYYYYY..", ".YYYYYYYYYYYYYY.", ".YYYYYYYYYYYYYY.",
+              "................", ".......OO.......", "......OOOO......", "................",
+          };
+
+          // Ubah teks bebas menjadi huruf kapital yang bisa digambar (karakter lain jadi spasi).
+          inline void Sanitize(const char* in, char* out, size_t cap) {
+              size_t n = 0;
+              bool last_space = true;
+              for (const char* p = in; *p && n + 1 < cap; p++) {
+                  char c = *p;
+                  if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+                  if (!FindGlyph(c) || c == '^') c = ' ';
+                  if (c == ' ') {
+                      if (last_space) continue;
+                      last_space = true;
+                  } else {
+                      last_space = false;
+                  }
+                  out[n++] = c;
+              }
+              while (n > 0 && out[n - 1] == ' ') n--;
+              out[n] = 0;
+          }
+
+          // Pecah teks menjadi baris (maks max_chars huruf per baris). Mengembalikan jumlah baris.
+          inline int WrapText(const char* text, int max_chars, char lines[][24], int max_lines) {
+              int count = 0, len = (int)strlen(text), i = 0;
+              while (i < len && count < max_lines) {
+                  while (i < len && text[i] == ' ') i++;
+                  if (i >= len) break;
+                  int end = i + max_chars;
+                  if (end >= len) {
+                      end = len;
+                  } else {
+                      int cut = end;
+                      while (cut > i && text[cut] != ' ') cut--;
+                      end = (cut > i) ? cut : end;
+                  }
+                  int n = end - i;
+                  if (n > 23) n = 23;
+                  memcpy(lines[count], text + i, n);
+                  lines[count][n] = 0;
+                  // buang spasi di ujung baris
+                  while (n > 0 && lines[count][n - 1] == ' ') lines[count][--n] = 0;
+                  count++;
+                  i = end;
+              }
+              return count;
+          }
+
+          inline void RenderAlert(uint16_t* buf, int w, int h, const char* title, const char* text, int hour, int min, int phase, bool has_time) {
+              const uint16_t bg1 = Rgb(0x1A, 0x06, 0x10);
+              const uint16_t bg2 = Rgb(0x20, 0x08, 0x14);
+              for (int y = 0; y < h; y++) {
+                  uint16_t c = (y & 1) ? bg2 : bg1;
+                  for (int x = 0; x < w; x++) buf[y * w + x] = c;
+              }
+              const int W = 128, H = 160;
+              Canvas cv(buf, w, h, (w - W) / 2, (h - H) / 2);
+              const int cx = W / 2;
+
+              const uint16_t pink = Rgb(0xFF, 0x6E, 0xC7), pink_sh = Rgb(0x66, 0x1F, 0x4D);
+              const uint16_t amber = Rgb(0xFF, 0xB0, 0x00), amber_sh = Rgb(0x6B, 0x3D, 0x00);
+              const uint16_t white = Rgb(0xF2, 0xF6, 0xFF), white_sh = Rgb(0x30, 0x38, 0x58);
+              const uint16_t cyan = Rgb(0x5A, 0xE0, 0xFF), cyan_sh = Rgb(0x10, 0x4A, 0x66);
+              const uint16_t frame = phase ? Rgb(0xFF, 0x3B, 0x6B) : Rgb(0x7A, 0x1E, 0x3A);
+
+              // Bingkai berkedip (dua lapis)
+              for (int t = 0; t < 3; t++) {
+                  cv.Rect(t, t, W - 2 * t, 1, frame);
+                  cv.Rect(t, H - 1 - t, W - 2 * t, 1, frame);
+                  cv.Rect(t, t, 1, H - 2 * t, frame);
+                  cv.Rect(W - 1 - t, t, 1, H - 2 * t, frame);
+              }
+
+              // Lonceng bergoyang
+              DrawSprite(cv, kBell, cx - 16 + (phase ? 2 : -2), 10, 2, phase);
+
+              DrawCentered(cv, title, cx, 50, 2, pink, pink_sh, true);
+
+              if (has_time) {
+                  char hm[8];
+                  snprintf(hm, sizeof(hm), "%02d:%02d", hour % 100, min % 100);
+                  DrawCentered(cv, hm, cx, 70, 3, amber, amber_sh, true);
+              }
+
+              // Pesan: huruf besar bila pendek, kecil bila panjang
+              char clean[64];
+              Sanitize(text, clean, sizeof(clean));
+              int len = (int)strlen(clean);
+              char lines[8][24];
+              int scale = (len <= 30) ? 2 : 1;
+              int max_chars = (W - 12) / (6 * scale);
+              int max_lines = (scale == 2) ? 3 : 6;
+              int n = WrapText(clean, max_chars, lines, max_lines);
+              int y0 = 98;
+              for (int i = 0; i < n; i++) {
+                  DrawCentered(cv, lines[i], cx, y0 + i * (8 * scale + 2), scale, white, white_sh, true);
+              }
+
+              DrawCentered(cv, "TEKAN TOMBOL", cx, H - 14, 1, phase ? cyan : cyan_sh);
+          }
+
           }  // namespace saver
           CPP1
           cat > main/boards/bread-compact-wifi-lcd/screensaver.h <<'CPP2'
-          #p
+          #pragma once
+
+          #include <atomic>
+          #include <cstdint>
+
+          #include <lvgl.h>
+
+          #include "display/display.h"
+
+          // Layar idle: jam + tanggal + cuaca Cianjur (pixel-art). Muncul saat Tiara diam,
+          // hilang saat ada aktivitas (tombol, wake word, percakapan).
+          class Screensaver {
+          public:
+              explicit Screensaver(Display* display, uint32_t idle_ms = 30000);
+
+              // Panggil saat ada tombol ditekan.
+              void NotifyActivity();
+
+          private:
+              static void TaskEntry(void* arg);
+              void Loop();
+              bool EnsureUi();      // harus dipanggil saat display terkunci
+              void Render();        // harus dipanggil saat display terkunci
+              void Show();
+              void Hide();
+              bool FetchWeather();
+
+              Display* display_;
+              uint32_t idle_ms_;
+
+              std::atomic<int64_t> last_activity_ms_{0};
+              std::atomic<bool> visible_{false};
+
+              lv_obj_t* img_ = nullptr;
+              lv_image_dsc_t dsc_ = {};
+              uint8_t* buf_ = nullptr;
+              int w_ = 0;
+              int h_ = 0;
+
+              bool has_weather_ = false;
+              int temp_ = 0;
+              int code_ = 0;
+              bool is_day_ = true;
+              int64_t next_weather_ms_ = 0;
+              int64_t last_render_ms_ = 0;
+          };
+          CPP2
+          cat > main/boards/bread-compact-wifi-lcd/screensaver.cc <<'CPP3'
+          #include "screensaver.h"
+          #include "screensaver_render.h"
+
+          #include "application.h"
+          #include "board.h"
+
+          #include <cJSON.h>
+          #include <esp_heap_caps.h>
+          #include <esp_log.h>
+          #include <esp_timer.h>
+          #include <freertos/FreeRTOS.h>
+          #include <freertos/task.h>
+
+          #include <cmath>
+          #include <cstring>
+          #include <ctime>
+          #include <string>
+
+          #define TAG "Screensaver"
+
+          // Cianjur, Jawa Barat
+          #define WEATHER_URL \
+              "https://api.open-meteo.com/v1/forecast?latitude=-6.82&longitude=107.14" \
+              "&current=temperature_2m,weather_code,is_day&timezone=Asia%2FJakarta"
+
+          static int64_t NowMs() {
+              return esp_timer_get_time() / 1000;
+          }
+
+          Screensaver::Screensaver(Display* display, uint32_t idle_ms) : display_(display), idle_ms_(idle_ms) {
+              last_activity_ms_ = NowMs();
+              next_weather_ms_ = NowMs() + 20 * 1000;
+              xTaskCreate(&Screensaver::TaskEntry, "screensaver", 12288, this, 2, nullptr);
+          }
+
+          void Screensaver::TaskEntry(void* arg) {
+              static_cast<Screensaver*>(arg)->Loop();
+              vTaskDelete(nullptr);
+          }
+
+          void Screensaver::NotifyActivity() {
+              last_activity_ms_ = NowMs();
+              if (visible_) {
+                  Hide();
+              }
+          }
+
+          bool Screensaver::EnsureUi() {
+              if (img_ != nullptr) {
+                  return true;
+              }
+              lv_display_t* disp = lv_display_get_default();
+              if (disp == nullptr) {
+                  return false;
+              }
+              w_ = lv_display_get_horizontal_resolution(disp);
+              h_ = lv_display_get_vertical_resolution(disp);
+              size_t bytes = (size_t)w_ * h_ * 2;
+              buf_ = (uint8_t*)heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+              if (buf_ == nullptr) {
+                  buf_ = (uint8_t*)heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_8BIT);
+              }
+              if (buf_ == nullptr) {
+                  ESP_LOGE(TAG, "Memori untuk layar idle tidak cukup");
+                  return false;
+              }
+              memset(buf_, 0, bytes);
+
+              memset(&dsc_, 0, sizeof(dsc_));
+              dsc_.header.magic = LV_IMAGE_HEADER_MAGIC;
+              dsc_.header.cf = LV_COLOR_FORMAT_RGB565;
+              dsc_.header.w = w_;
+              dsc_.header.h = h_;
+              dsc_.header.stride = w_ * 2;
+              dsc_.data_size = bytes;
+              dsc_.data = buf_;
+
+              img_ = lv_image_create(lv_layer_top());
+              lv_image_set_src(img_, &dsc_);
+              lv_obj_set_pos(img_, 0, 0);
+              lv_obj_add_flag(img_, LV_OBJ_FLAG_HIDDEN);
+              return true;
+          }
+
+          void Screensaver::Render() {
+              saver::State st;
+              time_t now = time(nullptr);
+              struct tm tm_now;
+              localtime_r(&now, &tm_now);
+              if (tm_now.tm_year >= 2025 - 1900) {
+                  st.has_time = true;
+                  st.hour = tm_now.tm_hour;
+                  st.min = tm_now.tm_min;
+                  st.sec = tm_now.tm_sec;
+                  st.wday = tm_now.tm_wday;
+                  st.mday = tm_now.tm_mday;
+                  st.mon = tm_now.tm_mon;
+              } else {
+                  st.sec = (int)(NowMs() / 1000);
+              }
+              st.has_weather = has_weather_;
+              st.temp = temp_;
+              st.code = code_;
+              st.is_day = is_day_;
+              saver::Render(reinterpret_cast<uint16_t*>(buf_), w_, h_, st);
+              lv_obj_invalidate(img_);
+              last_render_ms_ = NowMs();
+          }
+
+          void Screensaver::Show() {
+              DisplayLockGuard lock(display_);
+              if (!lock || !EnsureUi()) {
+                  return;
+              }
+              Render();
+              lv_obj_remove_flag(img_, LV_OBJ_FLAG_HIDDEN);
+              lv_obj_move_foreground(img_);
+              visible_ = true;
+          }
+
+          void Screensaver::Hide() {
+              DisplayLockGuard lock(display_);
+              if (img_ != nullptr) {
+                  lv_obj_add_flag(img_, LV_OBJ_FLAG_HIDDEN);
+              }
+              visible_ = false;
+          }
+
+          bool Screensaver::FetchWeather() {
+              auto network = Board::GetInstance().GetNetwork();
+              if (network == nullptr) {
+                  return false;
+              }
+              auto http = network->CreateHttp(0);
+              http->SetHeader("User-Agent", "Tiara-ESP32");
+              if (auto opened = http->Open("GET", WEATHER_URL); !opened) {
+                  ESP_LOGW(TAG, "Gagal membuka koneksi cuaca");
+                  return false;
+              }
+              auto status = http->GetStatusCode();
+              if (!status || *status != 200) {
+                  ESP_LOGW(TAG, "Cuaca: status HTTP tidak 200");
+                  http->Close();
+                  return false;
+              }
+              std::string body = http->ReadAll();
+              http->Close();
+
+              cJSON* root = cJSON_Parse(body.c_str());
+              if (root == nullptr) {
+                  return false;
+              }
+              bool ok = false;
+              cJSON* cur = cJSON_GetObjectItem(root, "current");
+              if (cJSON_IsObject(cur)) {
+                  cJSON* temp = cJSON_GetObjectItem(cur, "temperature_2m");
+                  cJSON* code = cJSON_GetObjectItem(cur, "weather_code");
+                  cJSON* day = cJSON_GetObjectItem(cur, "is_day");
+                  if (cJSON_IsNumber(temp) && cJSON_IsNumber(code)) {
+                      temp_ = (int)lround(temp->valuedouble);
+                      code_ = code->valueint;
+                      is_day_ = !cJSON_IsNumber(day) || day->valueint != 0;
+                      has_weather_ = true;
+                      ok = true;
+                      ESP_LOGI(TAG, "Cuaca Cianjur: %d C, kode %d", temp_, code_);
+                  }
+              }
+              cJSON_Delete(root);
+              return ok;
+          }
+
+          void Screensaver::Loop() {
+              while (true) {
+                  vTaskDelay(pdMS_TO_TICKS(500));
+                  int64_t now = NowMs();
+
+                  if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) {
+                      last_activity_ms_ = now;
+                      if (visible_) {
+                          Hide();
+                      }
+                      continue;
+                  }
+
+                  if (!visible_ && now - last_activity_ms_ >= (int64_t)idle_ms_) {
+                      Show();
+                  }
+                  if (visible_ && now - last_render_ms_ >= 1000) {
+                      DisplayLockGuard lock(display_);
+                      if (lock && visible_) {
+                          Render();
+                      }
+                  }
+
+                  if (now >= next_weather_ms_) {
+                      bool ok = FetchWeather();
+                      next_weather_ms_ = NowMs() + (ok ? 30 * 60 * 1000 : 2 * 60 * 1000);
+                  }
+              }
+          }
+          CPP3
+          cat > main/boards/bread-compact-wifi-lcd/alarm_manager.h <<'CPP4'
+          #pragma once
+
+          #include <atomic>
+          #include <cstdint>
+          #include <mutex>
+          #include <string>
+          #include <vector>
+
+          #include <lvgl.h>
+
+          #include "display/display.h"
+
+          // Alarm dan pengingat yang bisa disetel lewat suara (alat MCP self.alarm.*).
+          // Tersimpan di NVS, jadi tetap ada setelah mati / deep sleep.
+          class AlarmManager {
+          public:
+              explicit AlarmManager(Display* display);
+
+              // Hentikan bunyi alarm (dipanggil saat tombol ditekan).
+              void Dismiss();
+
+              // Waktu alarm terdekat (detik, sama dengan time()), atau 0 bila tidak ada.
+              int64_t NextAlarmEpoch();
+
+          private:
+              struct Item {
+                  int id;
+                  int64_t when;
+                  std::string text;
+                  bool daily;
+              };
+
+              static void TaskEntry(void* arg);
+              void Loop();
+              void RegisterTools();
+              void Load();
+              void Save();   // mutex_ harus sudah dipegang
+              std::string AddAlarm(int64_t when, const std::string& text, bool daily);
+              void StartRing(const Item& item);
+              void EndRing();
+              bool EnsureUi();
+              void RenderAlert(bool has_time);
+
+              Display* display_;
+              std::mutex mutex_;
+              std::vector<Item> items_;
+              int next_id_ = 1;
+
+              std::atomic<bool> ringing_{false};
+              int ring_state_ = 0;
+              int64_t ring_start_ms_ = 0;
+              int64_t last_sound_ms_ = 0;
+              int sound_index_ = 0;
+              std::string alert_title_;
+              std::string alert_text_;
+
+              lv_obj_t* img_ = nullptr;
+              lv_image_dsc_t dsc_ = {};
+              uint8_t* buf_ = nullptr;
+              int w_ = 0;
+              int h_ = 0;
+          };
+          CPP4
+          cat > main/boards/bread-compact-wifi-lcd/alarm_manager.cc <<'CPP5'
+          #include "alarm_manager.h"
+          #include "screensaver_render.h"
+
+          #include "application.h"
+          #include "assets/lang_config.h"
+          #include "board.h"
+          #include "mcp_server.h"
+          #include "settings.h"
+
+          #include <cJSON.h>
+          #include <esp_heap_caps.h>
+          #include <esp_log.h>
+          #include <esp_timer.h>
+          #include <freertos/FreeRTOS.h>
+          #include <freertos/task.h>
+
+          #include <algorithm>
+          #include <cstdio>
+          #include <cstring>
+          #include <ctime>
+
+          #define TAG "AlarmManager"
+
+          static const int kMaxAlarms = 10;
+          static const int64_t kGraceSeconds = 15 * 60;   // alarm yang terlewat lebih dari ini diabaikan
+          static const int64_t kRingMs = 60 * 1000;       // bunyi maksimal 1 menit
+
+          static int64_t NowMs() {
+              return esp_timer_get_time() / 1000;
+          }
+
+          static bool ClockValid(time_t* now) {
+              time_t t = time(nullptr);
+              struct tm tm_now;
+              localtime_r(&t, &tm_now);
+              if (now != nullptr) {
+                  *now = t;
+              }
+              return tm_now.tm_year >= 2025 - 1900;
+          }
+
+          static std::string Json(cJSON* obj) {
+              char* s = cJSON_PrintUnformatted(obj);
+              std::string out = s ? s : "{}";
+              if (s) {
+                  cJSON_free(s);
+              }
+              cJSON_Delete(obj);
+              return out;
+          }
+
+          static std::string Fail(const char* message) {
+              cJSON* o = cJSON_CreateObject();
+              cJSON_AddBoolToObject(o, "success", false);
+              cJSON_AddStringToObject(o, "error", message);
+              return Json(o);
+          }
+
+          static std::string Trim(const std::string& s) {
+              std::string out = s.substr(0, 60);
+              while (!out.empty() && (out.back() == ' ' || out.back() == '\n')) {
+                  out.pop_back();
+              }
+              return out;
+          }
+
+          AlarmManager::AlarmManager(Display* display) : display_(display) {
+              Load();
+              RegisterTools();
+              xTaskCreate(&AlarmManager::TaskEntry, "alarm", 6144, this, 2, nullptr);
+          }
+
+          void AlarmManager::TaskEntry(void* arg) {
+              static_cast<AlarmManager*>(arg)->Loop();
+              vTaskDelete(nullptr);
+          }
+
+          void AlarmManager::Load() {
+              std::string data;
+              {
+                  Settings settings("alarm");
+                  data = settings.GetString("data", "[]");
+              }
+              cJSON* root = cJSON_Parse(data.c_str());
+              if (root == nullptr) {
+                  return;
+              }
+              std::lock_guard<std::mutex> lock(mutex_);
+              cJSON* e = nullptr;
+              cJSON_ArrayForEach(e, root) {
+                  cJSON* id = cJSON_GetObjectItem(e, "id");
+                  cJSON* when = cJSON_GetObjectItem(e, "w");
+                  cJSON* text = cJSON_GetObjectItem(e, "t");
+                  cJSON* daily = cJSON_GetObjectItem(e, "d");
+                  if (!cJSON_IsNumber(id) || !cJSON_IsNumber(when)) {
+                      continue;
+                  }
+                  Item item;
+                  item.id = id->valueint;
+                  item.when = (int64_t)when->valuedouble;
+                  item.text = cJSON_IsString(text) ? text->valuestring : "";
+                  item.daily = cJSON_IsNumber(daily) && daily->valueint != 0;
+                  items_.push_back(item);
+                  next_id_ = std::max(next_id_, item.id + 1);
+              }
+              cJSON_Delete(root);
+              ESP_LOGI(TAG, "%d alarm dimuat", (int)items_.size());
+          }
+
+          void AlarmManager::Save() {
+              cJSON* arr = cJSON_CreateArray();
+              for (const auto& item : items_) {
+                  cJSON* o = cJSON_CreateObject();
+                  cJSON_AddNumberToObject(o, "id", item.id);
+                  cJSON_AddNumberToObject(o, "w", (double)item.when);
+                  cJSON_AddStringToObject(o, "t", item.text.c_str());
+                  cJSON_AddNumberToObject(o, "d", item.daily ? 1 : 0);
+                  cJSON_AddItemToArray(arr, o);
+              }
+              char* s = cJSON_PrintUnformatted(arr);
+              if (s != nullptr) {
+                  Settings settings("alarm", true);
+                  settings.SetString("data", s);
+                  cJSON_free(s);
+              }
+              cJSON_Delete(arr);
+          }
+
+          int64_t AlarmManager::NextAlarmEpoch() {
+              std::lock_guard<std::mutex> lock(mutex_);
+              int64_t best = 0;
+              for (const auto& item : items_) {
+                  if (best == 0 || item.when < best) {
+                      best = item.when;
+                  }
+              }
+              return best;
+          }
+
+          std::string AlarmManager::AddAlarm(int64_t when, const std::string& text, bool daily) {
+              time_t now;
+              if (!ClockValid(&now)) {
+                  return Fail("Jam perangkat belum sinkron dengan internet, coba lagi sebentar lagi.");
+              }
+              std::lock_guard<std::mutex> lock(mutex_);
+              if ((int)items_.size() >= kMaxAlarms) {
+                  return Fail("Alarm sudah penuh (maksimal 10). Hapus beberapa dulu.");
+              }
+              Item item{next_id_++, when, Trim(text), daily};
+              items_.push_back(item);
+              Save();
+
+              struct tm t;
+              time_t w = (time_t)when;
+              localtime_r(&w, &t);
+              char when_str[32];
+              snprintf(when_str, sizeof(when_str), "%02d:%02d", t.tm_hour, t.tm_min);
+
+              cJSON* o = cJSON_CreateObject();
+              cJSON_AddBoolToObject(o, "success", true);
+              cJSON_AddNumberToObject(o, "id", item.id);
+              cJSON_AddStringToObject(o, "rings_at", when_str);
+              cJSON_AddNumberToObject(o, "in_minutes", (double)((when - now + 59) / 60));
+              cJSON_AddStringToObject(o, "label", item.text.c_str());
+              cJSON_AddBoolToObject(o, "repeat_daily", daily);
+              return Json(o);
+          }
+
+          void AlarmManager::RegisterTools() {
+              auto& mcp = McpServer::GetInstance();
+
+              mcp.AddTool("self.alarm.set_at",
+                  "Set an alarm clock or reminder that rings at a specific clock time (24-hour, local time WIB). "
+                  "It rings today if that time is still ahead, otherwise tomorrow. "
+                  "Use for requests like 'bangunkan aku jam 6 pagi' or 'ingatkan jam 3 sore untuk rapat'. "
+                  "Put what the person must be reminded of in 'label' (short, plain Indonesian words, may be empty for a plain alarm). "
+                  "Set repeat_daily to true for an alarm that should ring every day.",
+                  PropertyList({
+                      Property("hour", kPropertyTypeInteger, 0, 23),
+                      Property("minute", kPropertyTypeInteger, 0, 0, 59),
+                      Property("label", kPropertyTypeString, std::string("")),
+                      Property("repeat_daily", kPropertyTypeBoolean, false),
+                  }),
+                  [this](const PropertyList& p) -> ReturnValue {
+                      time_t now;
+                      if (!ClockValid(&now)) {
+                          return Fail("Jam perangkat belum sinkron dengan internet, coba lagi sebentar lagi.");
+                      }
+                      struct tm t;
+                      localtime_r(&now, &t);
+                      t.tm_hour = p["hour"].value<int>();
+                      t.tm_min = p["minute"].value<int>();
+                      t.tm_sec = 0;
+                      time_t target = mktime(&t);
+                      if (target <= now) {
+                          target += 24 * 60 * 60;
+                      }
+                      return AddAlarm(target, p["label"].value<std::string>(), p["repeat_daily"].value<bool>());
+                  });
+
+              mcp.AddTool("self.alarm.set_in",
+                  "Set a timer or reminder that rings after a delay from now. "
+                  "Use for requests like 'ingatkan 10 menit lagi', 'timer 30 detik' or 'bangunkan aku 2 jam lagi'. "
+                  "Give the delay as minutes and/or seconds. Put what to be reminded of in 'label' (short, plain Indonesian words, may be empty).",
+                  PropertyList({
+                      Property("minutes", kPropertyTypeInteger, 0, 0, 10080),
+                      Property("seconds", kPropertyTypeInteger, 0, 0, 59),
+                      Property("label", kPropertyTypeString, std::string("")),
+                  }),
+                  [this](const PropertyList& p) -> ReturnValue {
+                      int total = p["minutes"].value<int>() * 60 + p["seconds"].value<int>();
+                      if (total <= 0) {
+                          return Fail("Waktunya harus lebih dari nol.");
+                      }
+                      time_t now;
+                      if (!ClockValid(&now)) {
+                          return Fail("Jam perangkat belum sinkron dengan internet, coba lagi sebentar lagi.");
+                      }
+                      return AddAlarm((int64_t)now + total, p["label"].value<std::string>(), false);
+                  });
+
+              mcp.AddTool("self.alarm.list",
+                  "List all alarms and reminders that are currently set (id, time, label, repeat).",
+                  PropertyList(),
+                  [this](const PropertyList&) -> ReturnValue {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      cJSON* o = cJSON_CreateObject();
+                      cJSON* arr = cJSON_AddArrayToObject(o, "alarms");
+                      for (const auto& item : items_) {
+                          struct tm t;
+                          time_t w = (time_t)item.when;
+                          localtime_r(&w, &t);
+                          char s[32];
+                          snprintf(s, sizeof(s), "%02d:%02d %02d/%02d", t.tm_hour, t.tm_min, t.tm_mday, t.tm_mon + 1);
+                          cJSON* a = cJSON_CreateObject();
+                          cJSON_AddNumberToObject(a, "id", item.id);
+                          cJSON_AddStringToObject(a, "rings_at", s);
+                          cJSON_AddStringToObject(a, "label", item.text.c_str());
+                          cJSON_AddBoolToObject(a, "repeat_daily", item.daily);
+                          cJSON_AddItemToArray(arr, a);
+                      }
+                      return Json(o);
+                  });
+
+              mcp.AddTool("self.alarm.cancel",
+                  "Cancel an alarm or reminder by its id (see self.alarm.list). Use id 0 to cancel all of them. "
+                  "Also stops an alarm that is ringing right now.",
+                  PropertyList({
+                      Property("id", kPropertyTypeInteger, 0, 0, 100000),
+                  }),
+                  [this](const PropertyList& p) -> ReturnValue {
+                      int id = p["id"].value<int>();
+                      Dismiss();
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      size_t before = items_.size();
+                      if (id == 0) {
+                          items_.clear();
+                      } else {
+                          items_.erase(std::remove_if(items_.begin(), items_.end(),
+                                                      [id](const Item& i) { return i.id == id; }),
+                                       items_.end());
+                      }
+                      Save();
+                      cJSON* o = cJSON_CreateObject();
+                      cJSON_AddBoolToObject(o, "success", true);
+                      cJSON_AddNumberToObject(o, "removed", (double)(before - items_.size()));
+                      return Json(o);
+                  });
+          }
+
+          bool AlarmManager::EnsureUi() {
+              if (img_ != nullptr) {
+                  return true;
+              }
+              lv_display_t* disp = lv_display_get_default();
+              if (disp == nullptr) {
+                  return false;
+              }
+              w_ = lv_display_get_horizontal_resolution(disp);
+              h_ = lv_display_get_vertical_resolution(disp);
+              size_t bytes = (size_t)w_ * h_ * 2;
+              buf_ = (uint8_t*)heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+              if (buf_ == nullptr) {
+                  buf_ = (uint8_t*)heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_8BIT);
+              }
+              if (buf_ == nullptr) {
+                  ESP_LOGE(TAG, "Memori untuk layar alarm tidak cukup");
+                  return false;
+              }
+              memset(buf_, 0, bytes);
+
+              memset(&dsc_, 0, sizeof(dsc_));
+              dsc_.header.magic = LV_IMAGE_HEADER_MAGIC;
+              dsc_.header.cf = LV_COLOR_FORMAT_RGB565;
+              dsc_.header.w = w_;
+              dsc_.header.h = h_;
+              dsc_.header.stride = w_ * 2;
+              dsc_.data_size = bytes;
+              dsc_.data = buf_;
+
+              img_ = lv_image_create(lv_layer_top());
+              lv_image_set_src(img_, &dsc_);
+              lv_obj_set_pos(img_, 0, 0);
+              lv_obj_add_flag(img_, LV_OBJ_FLAG_HIDDEN);
+              return true;
+          }
+
+          // display_ harus sudah terkunci
+          void AlarmManager::RenderAlert(bool has_time) {
+              time_t now = time(nullptr);
+              struct tm t;
+              localtime_r(&now, &t);
+              int phase = (int)((NowMs() / 500) & 1);
+              saver::RenderAlert(reinterpret_cast<uint16_t*>(buf_), w_, h_, alert_title_.c_str(), alert_text_.c_str(),
+                                 t.tm_hour, t.tm_min, phase, has_time);
+              lv_obj_invalidate(img_);
+          }
+
+          void AlarmManager::StartRing(const Item& item) {
+              alert_title_ = item.text.empty() ? "ALARM" : "PENGINGAT";
+              alert_text_ = item.text;
+              ring_state_ = (int)Application::GetInstance().GetDeviceState();
+              ring_start_ms_ = NowMs();
+              last_sound_ms_ = 0;
+              sound_index_ = 0;
+              {
+                  DisplayLockGuard lock(display_);
+                  if (lock && EnsureUi()) {
+                      RenderAlert(true);
+                      lv_obj_remove_flag(img_, LV_OBJ_FLAG_HIDDEN);
+                      lv_obj_move_foreground(img_);
+                  }
+              }
+              ringing_ = true;
+              ESP_LOGI(TAG, "Alarm berbunyi: %s", item.text.c_str());
+          }
+
+          void AlarmManager::EndRing() {
+              ringing_ = false;
+              DisplayLockGuard lock(display_);
+              if (img_ != nullptr) {
+                  lv_obj_add_flag(img_, LV_OBJ_FLAG_HIDDEN);
+              }
+          }
+
+          void AlarmManager::Dismiss() {
+              if (ringing_) {
+                  EndRing();
+              }
+          }
+
+          void AlarmManager::Loop() {
+              while (true) {
+                  vTaskDelay(pdMS_TO_TICKS(500));
+                  int64_t now_ms = NowMs();
+
+                  if (ringing_) {
+                      int state = (int)Application::GetInstance().GetDeviceState();
+                      if (now_ms - ring_start_ms_ > kRingMs || state != ring_state_) {
+                          EndRing();
+                          continue;
+                      }
+                      if (now_ms - last_sound_ms_ >= 3000) {
+                          last_sound_ms_ = now_ms;
+                          Application::GetInstance().PlaySound(sound_index_++ % 2 == 0 ? Lang::Sounds::OGG_VIBRATION
+                                                                                        : Lang::Sounds::OGG_EXCLAMATION);
+                      }
+                      DisplayLockGuard lock(display_);
+                      if (lock && ringing_) {
+                          RenderAlert(true);
+                      }
+                      continue;
+                  }
+
+                  time_t now;
+                  if (!ClockValid(&now)) {
+                      continue;
+                  }
+
+                  Item due{};
+                  bool have = false;
+                  bool ring = false;
+                  {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      for (auto it = items_.begin(); it != items_.end(); ++it) {
+                          if (it->when > now) {
+                              continue;
+                          }
+                          ring = (now - it->when) <= kGraceSeconds;
+                          due = *it;
+                          have = true;
+                          if (it->daily) {
+                              while (it->when <= now) {
+                                  it->when += 24 * 60 * 60;
+                              }
+                          } else {
+                              items_.erase(it);
+                          }
+                          Save();
+                          break;
+                      }
+                  }
+                  if (have && ring) {
+                      StartRing(due);
+                  }
+              }
+          }
+          CPP5
+          python3 - <<'PYEND'
+          import json, re
+
+          D = "main/boards/bread-compact-wifi-lcd/"
+
+
+          def baca(f):
+              return open(f).read()
+
+
+          def tulis(f, s):
+              open(f, "w").write(s)
+
+
+          def ganti(s, lama, baru, nama=""):
+              assert s.count(lama) == 1, "GAGAL (ditemukan %d kali): %s" % (s.count(lama), nama or lama)
+              return s.replace(lama, baru, 1)
+
+
+          # ---------- config.h ----------
+          h = baca(D + "config.h")
+          h = re.sub(r"(#define VOLUME_UP_BUTTON_GPIO\s+)\S+", r"\g<1>GPIO_NUM_10", h)
+          h = re.sub(r"(#define VOLUME_DOWN_BUTTON_GPIO\s+)\S+", r"\g<1>GPIO_NUM_11", h)
+          h = ganti(h, "#define VOLUME_DOWN_BUTTON_GPIO GPIO_NUM_11\n",
+                    "#define VOLUME_DOWN_BUTTON_GPIO GPIO_NUM_11\n"
+                    "#define TALK_BUTTON_GPIO        GPIO_NUM_12\n"
+                    "#define SLEEP_BUTTON_GPIO       GPIO_NUM_13\n"
+                    "#define BATTERY_ADC_CHANNEL     ADC_CHANNEL_0   // GPIO 1\n", "config.h tombol")
+          tulis(D + "config.h", h)
+
+          # ---------- compact_wifi_board_lcd.cc ----------
+          c = baca(D + "compact_wifi_board_lcd.cc")
+
+          c = ganti(c, '#include "config.h"\n',
+                    '#include "config.h"\n'
+                    '#include "assets/lang_config.h"\n'
+                    '#include "adc_battery_monitor.h"\n'
+                    '#include "screensaver.h"\n'
+                    '#include "alarm_manager.h"\n'
+                    '#include "settings.h"\n'
+                    '\n'
+                    '#include <freertos/FreeRTOS.h>\n'
+                    '#include <freertos/task.h>\n'
+                    '#include <driver/gpio.h>\n'
+                    '#include <driver/rtc_io.h>\n'
+                    '#include <esp_sleep.h>\n'
+                    '#include <ctime>\n', "include")
+
+          c = ganti(c, "class CompactWifiBoardLCD : public WifiBoard {",
+                    """// Melepas penahan pin setelah bangun dari deep sleep.
+          // Dibuat sebagai anggota pertama, jadi berjalan sebelum tombol dan layar dibuat.
+          struct WakeCleanup {
+              WakeCleanup() {
+                  gpio_deep_sleep_hold_dis();
+                  gpio_hold_dis(DISPLAY_BACKLIGHT_PIN);
+                  rtc_gpio_deinit(SLEEP_BUTTON_GPIO);
+              }
+          };
+
+          class CompactWifiBoardLCD : public WifiBoard {""", "struct")
+
+          c = ganti(c, "Button boot_button_;",
+                    "WakeCleanup wake_cleanup_;\n"
+                    "    Button boot_button_;\n"
+                    "    Button talk_button_;\n"
+                    "    Button up_button_;\n"
+                    "    Button down_button_;\n"
+                    "    Button sleep_button_;\n"
+                    "    Screensaver* screensaver_ = nullptr;\n"
+                    "    AlarmManager* alarm_ = nullptr;", "anggota")
+
+          c = ganti(c, "boot_button_(BOOT_BUTTON_GPIO) {",
+                    "boot_button_(BOOT_BUTTON_GPIO),\n"
+                    "        talk_button_(TALK_BUTTON_GPIO),\n"
+                    "        up_button_(VOLUME_UP_BUTTON_GPIO),\n"
+                    "        down_button_(VOLUME_DOWN_BUTTON_GPIO),\n"
+                    "        sleep_button_(SLEEP_BUTTON_GPIO) {", "konstruktor")
+
+          METODE = """void Activity() {
+                  if (screensaver_ != nullptr) {
+                      screensaver_->NotifyActivity();
+                  }
+                  if (alarm_ != nullptr) {
+                      alarm_->Dismiss();
+                  }
+              }
+
+              void UbahVolume(int langkah) {
+                  Activity();
+                  auto codec = GetAudioCodec();
+                  int v = codec->output_volume() + langkah;
+                  v = v > 100 ? 100 : (v < 0 ? 0 : v);
+                  codec->SetOutputVolume(v);
+                  GetDisplay()->ShowNotification(Lang::Strings::VOLUME + std::to_string(v));
+              }
+
+              void UbahKecerahan(int langkah) {
+                  Activity();
+                  auto backlight = GetBacklight();
+                  if (backlight == nullptr) {
+                      return;
+                  }
+                  int sekarang = 75;
+                  {
+                      Settings settings("display");
+                      sekarang = settings.GetInt("brightness", 75);
+                  }
+                  int baru = sekarang + langkah;
+                  baru = baru > 100 ? 100 : (baru < 10 ? 10 : baru);
+                  backlight->SetBrightness(baru, true);
+                  GetDisplay()->ShowNotification("Kecerahan " + std::to_string(baru) + "%");
+              }
+
+              void MasukDeepSleep() {
+                  ESP_LOGI(TAG, "Masuk deep sleep");
+                  auto backlight = GetBacklight();
+                  if (backlight != nullptr) {
+                      backlight->SetBrightness(0);
+                  }
+                  vTaskDelay(pdMS_TO_TICKS(1500));
+                  // Matikan lampu belakang layar dan tahan selama tidur.
+                  gpio_reset_pin(DISPLAY_BACKLIGHT_PIN);
+                  gpio_set_direction(DISPLAY_BACKLIGHT_PIN, GPIO_MODE_OUTPUT);
+                  gpio_set_level(DISPLAY_BACKLIGHT_PIN, DISPLAY_BACKLIGHT_OUTPUT_INVERT ? 1 : 0);
+                  gpio_hold_en(DISPLAY_BACKLIGHT_PIN);
+                  gpio_deep_sleep_hold_en();
+                  // Tombol tidur (aktif LOW) membangunkan lewat pull-up internal.
+                  rtc_gpio_init(SLEEP_BUTTON_GPIO);
+                  rtc_gpio_set_direction(SLEEP_BUTTON_GPIO, RTC_GPIO_MODE_INPUT_ONLY);
+                  rtc_gpio_pulldown_dis(SLEEP_BUTTON_GPIO);
+                  rtc_gpio_pullup_en(SLEEP_BUTTON_GPIO);
+                  esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
+                  esp_sleep_enable_ext1_wakeup_io(1ULL << SLEEP_BUTTON_GPIO, ESP_EXT1_WAKEUP_ANY_LOW);
+                  // Bangun otomatis untuk alarm terdekat (30 detik lebih awal agar Wi-Fi siap).
+                  if (alarm_ != nullptr) {
+                      int64_t berikut = alarm_->NextAlarmEpoch();
+                      int64_t sekarang = (int64_t)time(nullptr);
+                      if (sekarang > 1735689600 && berikut > sekarang) {   // jam valid (setelah 1 Jan 2025)
+                          int64_t detik = berikut - sekarang;
+                          detik = detik > 30 ? detik - 30 : detik;
+                          esp_sleep_enable_timer_wakeup((uint64_t)detik * 1000000ULL);
+                      }
+                  }
+                  esp_deep_sleep_start();
+              }
+
+              void InitializeButtons() {
+                  talk_button_.OnClick([this]() {
+                      Activity();
+                      Application::GetInstance().ToggleChatState();
+                  });
+                  up_button_.OnClick([this]() { UbahVolume(10); });
+                  down_button_.OnClick([this]() { UbahVolume(-10); });
+                  up_button_.OnLongPress([this]() { UbahKecerahan(20); });
+                  down_button_.OnLongPress([this]() { UbahKecerahan(-20); });
+                  sleep_button_.OnClick([this]() { MasukDeepSleep(); });
+          """
+          c = ganti(c, "void InitializeButtons() {\n", METODE, "InitializeButtons")
+          c = ganti(c, "boot_button_.OnClick([this]() {\n",
+                    "boot_button_.OnClick([this]() {\n            Activity();\n", "boot click")
+
+          c = ganti(c, "        InitializeTools();\n",
+                    "        InitializeTools();\n        screensaver_ = new Screensaver(display_);\n        alarm_ = new AlarmManager(display_);\n", "screensaver")
+
+          c = ganti(c, "virtual Led* GetLed() override {",
+                    """virtual bool GetBatteryLevel(int& level, bool& charging, bool& discharging) override {
+                  static AdcBatteryMonitor baterai(ADC_UNIT_1, BATTERY_ADC_CHANNEL, 100000, 100000);
+                  charging = baterai.IsCharging();
+                  discharging = baterai.IsDischarging();
+                  level = baterai.GetBatteryLevel();
+                  return true;
+              }
+
+              virtual Led* GetLed() override {""", "baterai")
+          tulis(D + "compact_wifi_board_lcd.cc", c)
+
+          # ---------- config.json ----------
+          cfg = json.load(open(D + "config.json"))
+          cfg["type"] = "tiara-lcd"
+          cfg["builds"] = [{"name": "tiara-lcd", "sdkconfig_append": ["CONFIG_LCD_ST7735_128X160=y"]}]
+          json.dump(cfg, open(D + "config.json", "w"), indent=4)
+
+          # ---------- angka persen baterai di bilah status ----------
+          f = "main/display/lvgl_display/lvgl_display.cc"
+          s = baca(f)
+          lama = "if (board.GetBatteryLevel(battery_level, charging, discharging)) {"
+          baru = lama + """
+                  {
+                      DisplayLockGuard lock(this);
+                      static lv_obj_t* persen = nullptr;
+                      if (persen == nullptr && battery_label_ != nullptr && status_label_ != nullptr) {
+                          persen = lv_label_create(lv_obj_get_parent(battery_label_));
+                          lv_obj_set_style_text_font(persen, lv_obj_get_style_text_font(status_label_, 0), 0);
+                          lv_obj_set_style_text_color(persen, lv_obj_get_style_text_color(status_label_, 0), 0);
+                      }
+                      if (persen != nullptr) {
+                          lv_label_set_text_fmt(persen, "%d%%", battery_level);
+                      }
+                  }"""
+          s = ganti(s, lama, baru, "persen")
+          tulis(f, s)
+          print("BERHASIL")
+          PYEND
+      - name: Build
+        shell: bash
+        run: |
+          source "$IDF_PATH/export.sh"
+          python scripts/build.py bread-compact-wifi-lcd --name tiara-lcd --language id-ID --wake-word wn9_sophia_tts
+      - name: Daftar file hasil build
+        shell: bash
+        run: |
+          ls -la build/*.bin
+      - uses: actions/upload-artifact@v7
+        with:
+          name: firmware-tiara
+          path: build/merged-binary.bin
+          if-no-files-found: error
+      - name: Simpan juga di Releases (unduh langsung dari HP)
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: tiara-${{ github.run_number }}
+          name: Firmware Tiara ${{ github.run_number }}
+          files: build/merged-binary.bin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1387,8 +1387,8 @@ jobs:
                       static lv_obj_t* persen = nullptr;
                       if (persen == nullptr && battery_label_ != nullptr && status_label_ != nullptr) {
                           persen = lv_label_create(lv_obj_get_parent(battery_label_));
-                          lv_obj_set_style_text_font(persen, lv_obj_get_style_text_font(status_label_, 0), 0);
-                          lv_obj_set_style_text_color(persen, lv_obj_get_style_text_color(status_label_, 0), 0);
+                          lv_obj_set_style_text_font(persen, lv_obj_get_style_text_font(status_label_, LV_PART_MAIN), LV_PART_MAIN);
+                          lv_obj_set_style_text_color(persen, lv_obj_get_style_text_color(status_label_, LV_PART_MAIN), LV_PART_MAIN);
                       }
                       if (persen != nullptr) {
                           lv_label_set_text_fmt(persen, "%d%%", battery_level);

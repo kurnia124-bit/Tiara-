@@ -29,7 +29,7 @@ jobs:
           c = "compact_wifi_board_lcd.cc"
           ganti(c, '#include "config.h"', '#include "config.h"\n#include "assets/lang_config.h"')
           ganti(c, "Button boot_button_;", "Button boot_button_;\n    Button talk_button_;\n    Button up_button_;\n    Button down_button_;")
-          ganti(c, "boot_button_(BOOT_BUTTON_GPIO) {", "boot_button_(BOOT_BUTTON_GPIO), talk_button_(GPIO_NUM_19),\n        up_button_(VOLUME_UP_BUTTON_GPIO), down_button_(VOLUME_DOWN_BUTTON_GPIO) {")
+          ganti(c, "boot_button_(BOOT_BUTTON_GPIO) {", "boot_button_(BOOT_BUTTON_GPIO), talk_button_(GPIO_NUM_12),\n        up_button_(VOLUME_UP_BUTTON_GPIO), down_button_(VOLUME_DOWN_BUTTON_GPIO) {")
           ganti(c, "void InitializeButtons() {\n", """void InitializeButtons() {
                   talk_button_.OnClick([]() { Application::GetInstance().ToggleChatState(); });
                   up_button_.OnClick([this]() { UbahVolume(10); });
@@ -44,6 +44,34 @@ jobs:
               }
 
               void InitializeButtons() {""")
+          # Baterai: GPIO 1, pembagi tegangan 100k + 100k
+          ganti(c, '#include "config.h"', '#include "config.h"\n#include "adc_battery_monitor.h"')
+          ganti(c, "virtual Led* GetLed() override {", """virtual bool GetBatteryLevel(int& level, bool& charging, bool& discharging) override {
+                  static AdcBatteryMonitor baterai(ADC_UNIT_1, ADC_CHANNEL_0, 100000, 100000);
+                  charging = baterai.IsCharging();
+                  discharging = baterai.IsDischarging();
+                  level = baterai.GetBatteryLevel();
+                  return true;
+              }
+
+              virtual Led* GetLed() override {""")
+          # Angka persen di samping ikon baterai
+          f = "main/display/lvgl_display/lvgl_display.cc"
+          s = open(f).read()
+          lama = "if (board.GetBatteryLevel(battery_level, charging, discharging)) {"
+          assert s.count(lama) == 1, "Tidak ketemu bagian baterai"
+          baru = lama + """
+                      {
+                          DisplayLockGuard lock(this);
+                          static lv_obj_t* persen = nullptr;
+                          if (persen == nullptr && battery_label_ != nullptr) {
+                              persen = lv_label_create(lv_obj_get_parent(battery_label_));
+                          }
+                          if (persen != nullptr) {
+                              lv_label_set_text_fmt(persen, "%d%%", battery_level);
+                          }
+                      }"""
+          open(f, "w").write(s.replace(lama, baru))
           cfg = json.load(open(d + "config.json"))
           cfg["type"] = "tiara-lcd"
           cfg["builds"] = [{"name": "tiara-lcd", "sdkconfig_append": ["CONFIG_LCD_ST7735_128X160=y"]}]

@@ -1626,6 +1626,23 @@ jobs:
                       }
                       if (persen != nullptr) {
                           lv_label_set_text_fmt(persen, "%d%%", battery_level);
+                          // Sempitkan teks tengah (jam/status) agar tidak menimpa ikon kiri dan kanan
+                          lv_obj_t* kanan = lv_obj_get_parent(battery_label_);
+                          lv_obj_update_layout(kanan);
+                          int rw = lv_obj_get_width(kanan) + 4;
+                          int lw = (network_label_ != nullptr) ? lv_obj_get_width(network_label_) + 4 : 0;
+                          int sisa = (int)LV_HOR_RES - rw - lw - 4;
+                          if (sisa >= 30) {
+                              int geser = (lw - rw) / 2;
+                              if (status_label_ != nullptr) {
+                                  lv_obj_set_width(status_label_, sisa);
+                                  lv_obj_align(status_label_, LV_ALIGN_CENTER, geser, 0);
+                              }
+                              if (notification_label_ != nullptr) {
+                                  lv_obj_set_width(notification_label_, sisa);
+                                  lv_obj_align(notification_label_, LV_ALIGN_CENTER, geser, 0);
+                              }
+                          }
                       }
                   }"""
           s = ganti(s, lama, baru, "persen")

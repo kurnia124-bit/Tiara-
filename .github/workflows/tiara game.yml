@@ -1,0 +1,3023 @@
+name: Build Tiara
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    container:
+      image: espressif/idf:release-v6.1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: 78/xiaozhi-esp32
+          ref: 64fce182127080bcb7854c13206dc37a60ccd217
+      - name: Tambah fitur Tiara
+        shell: bash
+        run: |
+          set -e
+          cat > main/boards/bread-compact-wifi-lcd/screensaver_render.h <<'CPP1'
+          // Penggambar layar idle bergaya pixel-art retro (tanpa ketergantungan ESP/LVGL).
+          #pragma once
+
+          #include <cstdint>
+          #include <cstdio>
+          #include <cstring>
+
+          namespace saver {
+
+          struct State {
+              bool has_time = false;
+              int hour = 0, min = 0, sec = 0;
+              int wday = 0, mday = 1, mon = 0;   // wday: 0 = Minggu, mon: 0 = Januari
+              bool has_weather = false;
+              int temp = 0;
+              int code = 0;                      // kode cuaca WMO
+              bool is_day = true;
+          };
+
+          inline uint16_t Rgb(uint8_t r, uint8_t g, uint8_t b) {
+              return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+          }
+
+          class Canvas {
+          public:
+              Canvas(uint16_t* buf, int w, int h, int ox, int oy) : buf_(buf), w_(w), h_(h), ox_(ox), oy_(oy) {}
+              void Px(int x, int y, uint16_t c) {
+                  x += ox_;
+                  y += oy_;
+                  if (x < 0 || y < 0 || x >= w_ || y >= h_) return;
+                  buf_[y * w_ + x] = c;
+              }
+              void Rect(int x, int y, int w, int h, uint16_t c) {
+                  for (int j = 0; j < h; j++)
+                      for (int i = 0; i < w; i++) Px(x + i, y + j, c);
+              }
+          private:
+              uint16_t* buf_;
+              int w_, h_, ox_, oy_;
+          };
+
+          struct Glyph { char ch; const char* rows; };  // 7 baris x 5 kolom
+
+          #define G7(a, b, c, d, e, f, g) a b c d e f g
+          static const Glyph kGlyphs[] = {
+              {'0', G7(".XXX.", "X...X", "X..XX", "X.X.X", "XX..X", "X...X", ".XXX.")},
+              {'1', G7("..X..", ".XX..", "..X..", "..X..", "..X..", "..X..", ".XXX.")},
+              {'2', G7(".XXX.", "X...X", "....X", "...X.", "..X..", ".X...", "XXXXX")},
+              {'3', G7(".XXX.", "X...X", "....X", "..XX.", "....X", "X...X", ".XXX.")},
+              {'4', G7("...X.", "..XX.", ".X.X.", "X..X.", "XXXXX", "...X.", "...X.")},
+              {'5', G7("XXXXX", "X....", "XXXX.", "....X", "....X", "X...X", ".XXX.")},
+              {'6', G7("..XX.", ".X...", "X....", "XXXX.", "X...X", "X...X", ".XXX.")},
+              {'7', G7("XXXXX", "....X", "...X.", "..X..", ".X...", ".X...", ".X...")},
+              {'8', G7(".XXX.", "X...X", "X...X", ".XXX.", "X...X", "X...X", ".XXX.")},
+              {'9', G7(".XXX.", "X...X", "X...X", ".XXXX", "....X", "...X.", ".XX..")},
+              {'A', G7(".XXX.", "X...X", "X...X", "XXXXX", "X...X", "X...X", "X...X")},
+              {'B', G7("XXXX.", "X...X", "X...X", "XXXX.", "X...X", "X...X", "XXXX.")},
+              {'C', G7(".XXX.", "X...X", "X....", "X....", "X....", "X...X", ".XXX.")},
+              {'D', G7("XXXX.", "X...X", "X...X", "X...X", "X...X", "X...X", "XXXX.")},
+              {'E', G7("XXXXX", "X....", "X....", "XXXX.", "X....", "X....", "XXXXX")},
+              {'F', G7("XXXXX", "X....", "X....", "XXXX.", "X....", "X....", "X....")},
+              {'G', G7(".XXX.", "X...X", "X....", "X.XXX", "X...X", "X...X", ".XXXX")},
+              {'H', G7("X...X", "X...X", "X...X", "XXXXX", "X...X", "X...X", "X...X")},
+              {'I', G7(".XXX.", "..X..", "..X..", "..X..", "..X..", "..X..", ".XXX.")},
+              {'J', G7("..XXX", "...X.", "...X.", "...X.", "...X.", "X..X.", ".XX..")},
+              {'K', G7("X...X", "X..X.", "X.X..", "XX...", "X.X..", "X..X.", "X...X")},
+              {'L', G7("X....", "X....", "X....", "X....", "X....", "X....", "XXXXX")},
+              {'M', G7("X...X", "XX.XX", "X.X.X", "X.X.X", "X...X", "X...X", "X...X")},
+              {'N', G7("X...X", "X...X", "XX..X", "X.X.X", "X..XX", "X...X", "X...X")},
+              {'O', G7(".XXX.", "X...X", "X...X", "X...X", "X...X", "X...X", ".XXX.")},
+              {'P', G7("XXXX.", "X...X", "X...X", "XXXX.", "X....", "X....", "X....")},
+              {'Q', G7(".XXX.", "X...X", "X...X", "X...X", "X.X.X", "X..X.", ".XX.X")},
+              {'R', G7("XXXX.", "X...X", "X...X", "XXXX.", "X.X..", "X..X.", "X...X")},
+              {'S', G7(".XXXX", "X....", "X....", ".XXX.", "....X", "....X", "XXXX.")},
+              {'T', G7("XXXXX", "..X..", "..X..", "..X..", "..X..", "..X..", "..X..")},
+              {'U', G7("X...X", "X...X", "X...X", "X...X", "X...X", "X...X", ".XXX.")},
+              {'V', G7("X...X", "X...X", "X...X", "X...X", "X...X", ".X.X.", "..X..")},
+              {'W', G7("X...X", "X...X", "X...X", "X.X.X", "X.X.X", "XX.XX", "X...X")},
+              {'X', G7("X...X", "X...X", ".X.X.", "..X..", ".X.X.", "X...X", "X...X")},
+              {'Y', G7("X...X", "X...X", ".X.X.", "..X..", "..X..", "..X..", "..X..")},
+              {'Z', G7("XXXXX", "....X", "...X.", "..X..", ".X...", "X....", "XXXXX")},
+              {':', G7(".....", "..X..", "..X..", ".....", "..X..", "..X..", ".....")},
+              {'.', G7(".....", ".....", ".....", ".....", ".....", ".XX..", ".XX..")},
+              {'-', G7(".....", ".....", ".....", "XXXXX", ".....", ".....", ".....")},
+              {'%', G7("XX..X", "XX..X", "...X.", "..X..", ".X...", "X..XX", "X..XX")},
+              {'^', G7(".XX..", "X..X.", "X..X.", ".XX..", ".....", ".....", ".....")},  // derajat
+              {' ', G7(".....", ".....", ".....", ".....", ".....", ".....", ".....")},
+          };
+          #undef G7
+
+          inline const char* FindGlyph(char c) {
+              for (const auto& g : kGlyphs)
+                  if (g.ch == c) return g.rows;
+              return nullptr;
+          }
+
+          inline void DrawChar(Canvas& cv, char c, int x, int y, int scale, uint16_t color) {
+              const char* rows = FindGlyph(c);
+              if (rows == nullptr) return;
+              for (int r = 0; r < 7; r++)
+                  for (int k = 0; k < 5; k++)
+                      if (rows[r * 5 + k] == 'X') cv.Rect(x + k * scale, y + r * scale, scale, scale, color);
+          }
+
+          inline int TextWidth(const char* s, int scale) {
+              int n = (int)strlen(s);
+              return n == 0 ? 0 : n * 6 * scale - scale;
+          }
+
+          inline void DrawText(Canvas& cv, const char* s, int x, int y, int scale, uint16_t color, uint16_t shadow = 0, bool has_shadow = false) {
+              if (has_shadow) {
+                  int sx = x;
+                  for (const char* p = s; *p; p++, sx += 6 * scale) DrawChar(cv, *p, sx + 1, y + 1, scale, shadow);
+              }
+              for (const char* p = s; *p; p++, x += 6 * scale) DrawChar(cv, *p, x, y, scale, color);
+          }
+
+          inline void DrawCentered(Canvas& cv, const char* s, int cx, int y, int scale, uint16_t color, uint16_t shadow = 0, bool has_shadow = false) {
+              DrawText(cv, s, cx - TextWidth(s, scale) / 2, y, scale, color, shadow, has_shadow);
+          }
+
+          // ---- Sprite 16x16 ----
+          static const char* const kSun[16] = {
+              ".......OO.......", ".......OO.......", "..O....OO....O..", "...O........O...",
+              "......YYYY......", ".....YYYYYY.....", "....YYYYYYYY....", "OO..YYYYYYYY..OO",
+              "OO..YYYYYYYY..OO", "....YYYYYYYY....", ".....YYYYYY.....", "......YYYY......",
+              "...O........O...", "..O....OO....O..", ".......OO.......", ".......OO.......",
+          };
+          static const char* const kCloud[16] = {
+              "................", "................", "................", "......WWWW......",
+              ".....WWWWWW.WW..", "....WWWWWWWWWWW.", "..WWWWWWWWWWWWWW", ".WWWWWWWWWWWWWWW",
+              ".WWWWWWWWWWWWWWW", ".WWWWWWWWWWWWWWW", "..GGGGGGGGGGGGG.", "................",
+              "................", "................", "................", "................",
+          };
+          static const char* const kCloudHigh[16] = {  // awan lebih ke atas (untuk hujan / petir)
+              "................", "......WWWW......", ".....WWWWWW.WW..", "....WWWWWWWWWWW.",
+              "..WWWWWWWWWWWWWW", ".WWWWWWWWWWWWWWW", ".WWWWWWWWWWWWWWW", ".WWWWWWWWWWWWWWW",
+              "..GGGGGGGGGGGGG.", "................", "................", "................",
+              "................", "................", "................", "................",
+          };
+          static const char* const kStormCloud[16] = {
+              "................", "......DDDD......", ".....DDDDDD.DD..", "....DDDDDDDDDDD.",
+              "..DDDDDDDDDDDDDD", ".DDDDDDDDDDDDDDD", ".DDDDDDDDDDDDDDD", ".DDDDDDDDDDDDDDD",
+              "..KKKKKKKKKKKKK.", "................", "................", "................",
+              "................", "................", "................", "................",
+          };
+          static const char* const kBolt[16] = {
+              "................", "................", "................", "................",
+              "................", "................", "................", "................",
+              ".......LLL......", "......LLL.......", ".....LLLLLL.....", ".......LL.......",
+              "......LL........", ".....L..........", "................", "................",
+          };
+          static const char* const kPartlySun[16] = {  // matahari kecil di kanan atas
+              ".........O......", "..O......O....O.", "...O..YYYY..O...", ".....YYYYYY.....",
+              "....YYYYYYYY.OO.", "...YYYYYYYYY.OO.", "...YYYYYYYYY....", "....YYYYYYYY....",
+              "................", "................", "................", "................",
+              "................", "................", "................", "................",
+          };
+          static const char* const kPartlyCloud[16] = {
+              "................", "................", "................", "................",
+              "................", "................", "................", "........WWW.....",
+              ".......WWWWWW...", ".....WWWWWWWWW..", "...WWWWWWWWWWWW.", "..WWWWWWWWWWWWW.",
+              "..WWWWWWWWWWWWW.", "...GGGGGGGGGGG..", "................", "................",
+          };
+
+          inline uint16_t SpriteColor(char c, int phase) {
+              switch (c) {
+                  case 'Y': return Rgb(0xFF, 0xD2, 0x3F);
+                  case 'O': return phase ? Rgb(0xFF, 0xC8, 0x6B) : Rgb(0xFF, 0x8C, 0x1A);
+                  case 'W': return Rgb(0xF2, 0xF6, 0xFF);
+                  case 'G': return Rgb(0x9A, 0xA8, 0xC8);
+                  case 'D': return Rgb(0x6E, 0x78, 0x99);
+                  case 'K': return Rgb(0x45, 0x4D, 0x6B);
+                  case 'B': return Rgb(0x4D, 0xB0, 0xFF);
+                  case 'L': return Rgb(0xFF, 0xF2, 0x70);
+                  case 'M': return Rgb(0xF4, 0xEC, 0xA8);
+                  default: return 0;
+              }
+          }
+
+          inline void DrawSprite(Canvas& cv, const char* const rows[16], int x, int y, int scale, int phase) {
+              for (int r = 0; r < 16; r++)
+                  for (int k = 0; k < 16; k++) {
+                      char c = rows[r][k];
+                      if (c != '.') cv.Rect(x + k * scale, y + r * scale, scale, scale, SpriteColor(c, phase));
+                  }
+          }
+
+          inline void DrawMoon(Canvas& cv, int x, int y, int scale, int phase) {
+              for (int r = 0; r < 16; r++)
+                  for (int k = 0; k < 16; k++) {
+                      float dx = k - 7.5f, dy = r - 7.5f;
+                      float ex = k - 10.5f, ey = r - 5.5f;
+                      bool body = dx * dx + dy * dy <= 6.5f * 6.5f;
+                      bool cut = ex * ex + ey * ey <= 5.6f * 5.6f;
+                      if (body && !cut) cv.Rect(x + k * scale, y + r * scale, scale, scale, SpriteColor('M', 0));
+                  }
+              uint16_t star = phase ? Rgb(0xFF, 0xFF, 0xFF) : Rgb(0xA0, 0xB0, 0xD8);
+              cv.Rect(x + 12 * scale, y + 9 * scale, scale, scale, star);
+              cv.Rect(x + 14 * scale, y + 2 * scale, scale, scale, phase ? Rgb(0xA0, 0xB0, 0xD8) : Rgb(0xFF, 0xFF, 0xFF));
+          }
+
+          inline void DrawDrops(Canvas& cv, int x, int y, int scale, int phase, int count) {
+              static const int kX[5] = {3, 7, 11, 5, 9};
+              static const int kY[5] = {10, 9, 10, 13, 12};
+              uint16_t c = SpriteColor('B', 0);
+              for (int i = 0; i < count && i < 5; i++) {
+                  int dy = (kY[i] + (phase ? 1 : 0)) * scale;
+                  cv.Rect(x + kX[i] * scale, y + dy, scale, 2 * scale, c);
+              }
+          }
+
+          enum class Icon { Sun, Moon, Partly, Cloud, Fog, Drizzle, Rain, Storm };
+
+          struct Weather { Icon icon; const char* text; };
+
+          inline Weather Describe(int code, bool is_day) {
+              if (code == 0 || code == 1) return {is_day ? Icon::Sun : Icon::Moon, "CERAH"};
+              if (code == 2) return {Icon::Partly, "BERAWAN"};
+              if (code == 3) return {Icon::Cloud, "MENDUNG"};
+              if (code == 45 || code == 48) return {Icon::Fog, "BERKABUT"};
+              if (code >= 51 && code <= 57) return {Icon::Drizzle, "GERIMIS"};
+              if ((code >= 61 && code <= 67) || (code >= 80 && code <= 82)) return {Icon::Rain, "HUJAN"};
+              if (code >= 95) return {Icon::Storm, "PETIR"};
+              return {Icon::Cloud, "MENDUNG"};
+          }
+
+          inline void DrawIcon(Canvas& cv, Icon icon, int x, int y, int scale, int phase) {
+              switch (icon) {
+                  case Icon::Sun: DrawSprite(cv, kSun, x, y, scale, phase); break;
+                  case Icon::Moon: DrawMoon(cv, x, y, scale, phase); break;
+                  case Icon::Partly:
+                      DrawSprite(cv, kPartlySun, x, y, scale, phase);
+                      DrawSprite(cv, kPartlyCloud, x, y, scale, phase);
+                      break;
+                  case Icon::Cloud: DrawSprite(cv, kCloud, x, y, scale, phase); break;
+                  case Icon::Fog:
+                      for (int i = 0; i < 4; i++) {
+                          int len = (i % 2 == 0) ? 12 : 10;
+                          int off = (i % 2 == 0) ? 2 : 3 + phase;
+                          cv.Rect(x + off * scale, y + (3 + i * 3) * scale, len * scale, scale, SpriteColor('G', 0));
+                      }
+                      break;
+                  case Icon::Drizzle:
+                      DrawSprite(cv, kCloudHigh, x, y, scale, phase);
+                      DrawDrops(cv, x, y, scale, phase, 3);
+                      break;
+                  case Icon::Rain:
+                      DrawSprite(cv, kCloudHigh, x, y, scale, phase);
+                      DrawDrops(cv, x, y, scale, phase, 5);
+                      break;
+                  case Icon::Storm:
+                      DrawSprite(cv, kStormCloud, x, y, scale, phase);
+                      if (phase == 0) DrawSprite(cv, kBolt, x, y, scale, phase);
+                      break;
+              }
+          }
+
+          inline void Render(uint16_t* buf, int w, int h, const State& st) {
+              const uint16_t bg1 = Rgb(0x0B, 0x10, 0x26);
+              const uint16_t bg2 = Rgb(0x0E, 0x14, 0x30);  // garis halus ala layar CRT
+              for (int y = 0; y < h; y++) {
+                  uint16_t c = (y & 1) ? bg2 : bg1;
+                  for (int x = 0; x < w; x++) buf[y * w + x] = c;
+              }
+
+              // Tata letak dirancang untuk 128x160, diletakkan di tengah.
+              const int W = 128, H = 160;
+              Canvas cv(buf, w, h, (w - W) / 2, (h - H) / 2);
+              const int cx = W / 2;
+              const int phase = st.sec & 1;
+
+              const uint16_t frame = Rgb(0x2E, 0x4A, 0x9A);
+              const uint16_t amber = Rgb(0xFF, 0xB0, 0x00), amber_sh = Rgb(0x6B, 0x3D, 0x00);
+              const uint16_t cyan = Rgb(0x5A, 0xE0, 0xFF), cyan_sh = Rgb(0x10, 0x4A, 0x66);
+              const uint16_t pink = Rgb(0xFF, 0x6E, 0xC7), pink_sh = Rgb(0x66, 0x1F, 0x4D);
+              const uint16_t white = Rgb(0xF2, 0xF6, 0xFF), white_sh = Rgb(0x30, 0x38, 0x58);
+
+              // Bingkai dua lapis dengan sudut
+              cv.Rect(2, 2, W - 4, 1, frame);
+              cv.Rect(2, H - 3, W - 4, 1, frame);
+              cv.Rect(2, 2, 1, H - 4, frame);
+              cv.Rect(W - 3, 2, 1, H - 4, frame);
+              cv.Rect(0, 0, 5, 1, pink);  cv.Rect(0, 0, 1, 5, pink);
+              cv.Rect(W - 5, 0, 5, 1, pink); cv.Rect(W - 1, 0, 1, 5, pink);
+              cv.Rect(0, H - 1, 5, 1, pink); cv.Rect(0, H - 5, 1, 5, pink);
+              cv.Rect(W - 5, H - 1, 5, 1, pink); cv.Rect(W - 1, H - 5, 1, 5, pink);
+
+              // Kota
+              DrawCentered(cv, "CIANJUR", cx, 9, 2, pink, pink_sh, true);
+
+              // Cuaca: ikon 32x32 di kiri, suhu di kanan
+              if (st.has_weather) {
+                  Weather wd = Describe(st.code, st.is_day);
+                  char t[8];
+                  int tv = st.temp;
+                  if (tv < -9) tv = -9;
+                  if (tv > 99) tv = 99;
+                  snprintf(t, sizeof(t), "%d", tv);
+                  // lebar total: ikon 32 + jarak 6 + angka (scale 3) + derajat (scale 2) + C (scale 3)
+                  int num_w = TextWidth(t, 3);
+                  int total = 32 + 6 + num_w + 2 + 12 + 2 + 15;
+                  int x0 = cx - total / 2;
+                  DrawIcon(cv, wd.icon, x0, 28, 2, phase);
+                  int tx = x0 + 32 + 6;
+                  DrawText(cv, t, tx, 36, 3, white, white_sh, true);
+                  DrawText(cv, "^", tx + num_w + 2, 34, 2, white, white_sh, true);
+                  DrawText(cv, "C", tx + num_w + 2 + 12 + 2, 36, 3, white, white_sh, true);
+                  DrawCentered(cv, wd.text, cx, 66, 2, cyan, cyan_sh, true);
+              } else {
+                  DrawCentered(cv, "CUACA --", cx, 40, 2, cyan, cyan_sh, true);
+                  DrawCentered(cv, "MEMUAT", cx, 58, 2, cyan, cyan_sh, true);
+              }
+
+              // Garis pemisah putus-putus
+              for (int x = 10; x < W - 10; x += 4) cv.Rect(x, 88, 2, 1, frame);
+
+              // Jam besar (skala 4): "HH:MM"
+              char hm[3][8] = {"--", ":", "--"};
+              if (st.has_time) {
+                  snprintf(hm[0], sizeof(hm[0]), "%02d", st.hour % 100);
+                  snprintf(hm[2], sizeof(hm[2]), "%02d", st.min % 100);
+              }
+              const int sc = 4;
+              int adv = 6 * sc;                    // lebar satu karakter + celah
+              int total_w = 5 * adv - sc;
+              int x = cx - total_w / 2;
+              const int y = 96;
+              DrawText(cv, hm[0], x, y, sc, amber, amber_sh, true);
+              if (phase == 0 || !st.has_time) DrawText(cv, ":", x + 2 * adv, y, sc, amber, amber_sh, true);
+              DrawText(cv, hm[2], x + 3 * adv, y, sc, amber, amber_sh, true);
+
+              // Tanggal
+              static const char* const kDays[7] = {"MIN", "SEN", "SEL", "RAB", "KAM", "JUM", "SAB"};
+              static const char* const kMonths[12] = {"JAN", "FEB", "MAR", "APR", "MEI", "JUN", "JUL", "AGU", "SEP", "OKT", "NOV", "DES"};
+              if (st.has_time) {
+                  char d[16];
+                  snprintf(d, sizeof(d), "%s %02d %s", kDays[((st.wday % 7) + 7) % 7], st.mday % 100, kMonths[((st.mon % 12) + 12) % 12]);
+                  DrawCentered(cv, d, cx, 134, 2, cyan, cyan_sh, true);
+              } else {
+                  DrawCentered(cv, "WAKTU --", cx, 134, 2, cyan, cyan_sh, true);
+              }
+          }
+
+
+          // ---- Layar alarm / pengingat ----
+          static const char* const kBell[16] = {
+              ".......YY.......", "......YYYY......", ".....YYYYYY.....", "....YYYYYYYY....",
+              "....YYYYYYYY....", "....YYYYYYYY....", "...YYYYYYYYYY...", "...YYYYYYYYYY...",
+              "..YYYYYYYYYYYY..", "..YYYYYYYYYYYY..", ".YYYYYYYYYYYYYY.", ".YYYYYYYYYYYYYY.",
+              "................", ".......OO.......", "......OOOO......", "................",
+          };
+
+          // Ubah teks bebas menjadi huruf kapital yang bisa digambar (karakter lain jadi spasi).
+          inline void Sanitize(const char* in, char* out, size_t cap) {
+              size_t n = 0;
+              bool last_space = true;
+              for (const char* p = in; *p && n + 1 < cap; p++) {
+                  char c = *p;
+                  if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+                  if (!FindGlyph(c) || c == '^') c = ' ';
+                  if (c == ' ') {
+                      if (last_space) continue;
+                      last_space = true;
+                  } else {
+                      last_space = false;
+                  }
+                  out[n++] = c;
+              }
+              while (n > 0 && out[n - 1] == ' ') n--;
+              out[n] = 0;
+          }
+
+          // Pecah teks menjadi baris (maks max_chars huruf per baris). Mengembalikan jumlah baris.
+          inline int WrapText(const char* text, int max_chars, char lines[][24], int max_lines) {
+              int count = 0, len = (int)strlen(text), i = 0;
+              while (i < len && count < max_lines) {
+                  while (i < len && text[i] == ' ') i++;
+                  if (i >= len) break;
+                  int end = i + max_chars;
+                  if (end >= len) {
+                      end = len;
+                  } else {
+                      int cut = end;
+                      while (cut > i && text[cut] != ' ') cut--;
+                      end = (cut > i) ? cut : end;
+                  }
+                  int n = end - i;
+                  if (n > 23) n = 23;
+                  memcpy(lines[count], text + i, n);
+                  lines[count][n] = 0;
+                  // buang spasi di ujung baris
+                  while (n > 0 && lines[count][n - 1] == ' ') lines[count][--n] = 0;
+                  count++;
+                  i = end;
+              }
+              return count;
+          }
+
+          inline void RenderAlert(uint16_t* buf, int w, int h, const char* title, const char* text, int hour, int min, int phase, bool has_time) {
+              const uint16_t bg1 = Rgb(0x1A, 0x06, 0x10);
+              const uint16_t bg2 = Rgb(0x20, 0x08, 0x14);
+              for (int y = 0; y < h; y++) {
+                  uint16_t c = (y & 1) ? bg2 : bg1;
+                  for (int x = 0; x < w; x++) buf[y * w + x] = c;
+              }
+              const int W = 128, H = 160;
+              Canvas cv(buf, w, h, (w - W) / 2, (h - H) / 2);
+              const int cx = W / 2;
+
+              const uint16_t pink = Rgb(0xFF, 0x6E, 0xC7), pink_sh = Rgb(0x66, 0x1F, 0x4D);
+              const uint16_t amber = Rgb(0xFF, 0xB0, 0x00), amber_sh = Rgb(0x6B, 0x3D, 0x00);
+              const uint16_t white = Rgb(0xF2, 0xF6, 0xFF), white_sh = Rgb(0x30, 0x38, 0x58);
+              const uint16_t cyan = Rgb(0x5A, 0xE0, 0xFF), cyan_sh = Rgb(0x10, 0x4A, 0x66);
+              const uint16_t frame = phase ? Rgb(0xFF, 0x3B, 0x6B) : Rgb(0x7A, 0x1E, 0x3A);
+
+              // Bingkai berkedip (dua lapis)
+              for (int t = 0; t < 3; t++) {
+                  cv.Rect(t, t, W - 2 * t, 1, frame);
+                  cv.Rect(t, H - 1 - t, W - 2 * t, 1, frame);
+                  cv.Rect(t, t, 1, H - 2 * t, frame);
+                  cv.Rect(W - 1 - t, t, 1, H - 2 * t, frame);
+              }
+
+              // Lonceng bergoyang
+              DrawSprite(cv, kBell, cx - 16 + (phase ? 2 : -2), 10, 2, phase);
+
+              DrawCentered(cv, title, cx, 50, 2, pink, pink_sh, true);
+
+              if (has_time) {
+                  char hm[8];
+                  snprintf(hm, sizeof(hm), "%02d:%02d", hour % 100, min % 100);
+                  DrawCentered(cv, hm, cx, 70, 3, amber, amber_sh, true);
+              }
+
+              // Pesan: huruf besar bila pendek, kecil bila panjang
+              char clean[64];
+              Sanitize(text, clean, sizeof(clean));
+              int len = (int)strlen(clean);
+              char lines[8][24];
+              int scale = (len <= 30) ? 2 : 1;
+              int max_chars = (W - 12) / (6 * scale);
+              int max_lines = (scale == 2) ? 3 : 6;
+              int n = WrapText(clean, max_chars, lines, max_lines);
+              int y0 = 98;
+              for (int i = 0; i < n; i++) {
+                  DrawCentered(cv, lines[i], cx, y0 + i * (8 * scale + 2), scale, white, white_sh, true);
+              }
+
+              DrawCentered(cv, "TEKAN TOMBOL", cx, H - 14, 1, phase ? cyan : cyan_sh);
+          }
+
+          }  // namespace saver
+          CPP1
+          cat > main/boards/bread-compact-wifi-lcd/screensaver.h <<'CPP2'
+          #pragma once
+
+          #include <atomic>
+          #include <cstdint>
+
+          #include <lvgl.h>
+
+          #include "display/display.h"
+
+          // Layar idle: jam + tanggal + cuaca Cianjur (pixel-art). Muncul saat Tiara diam,
+          // hilang saat ada aktivitas (tombol, wake word, percakapan).
+          class Screensaver {
+          public:
+              explicit Screensaver(Display* display, uint32_t idle_ms = 30000);
+
+              // Panggil saat ada tombol ditekan.
+              void NotifyActivity();
+
+          private:
+              static void TaskEntry(void* arg);
+              void Loop();
+              bool EnsureUi();      // harus dipanggil saat display terkunci
+              void Render();        // harus dipanggil saat display terkunci
+              void Show();
+              void Hide();
+              bool FetchWeather();
+
+              Display* display_;
+              uint32_t idle_ms_;
+
+              std::atomic<int64_t> last_activity_ms_{0};
+              std::atomic<bool> visible_{false};
+
+              lv_obj_t* img_ = nullptr;
+              lv_image_dsc_t dsc_ = {};
+              uint8_t* buf_ = nullptr;
+              int w_ = 0;
+              int h_ = 0;
+
+              bool has_weather_ = false;
+              int temp_ = 0;
+              int code_ = 0;
+              bool is_day_ = true;
+              int64_t next_weather_ms_ = 0;
+              int64_t last_render_ms_ = 0;
+          };
+          CPP2
+          cat > main/boards/bread-compact-wifi-lcd/screensaver.cc <<'CPP3'
+          #include "screensaver.h"
+          #include "screensaver_render.h"
+
+          #include "application.h"
+          #include "board.h"
+
+          #include <cJSON.h>
+          #include <esp_heap_caps.h>
+          #include <esp_log.h>
+          #include <esp_timer.h>
+          #include <freertos/FreeRTOS.h>
+          #include <freertos/task.h>
+
+          #include <cmath>
+          #include <cstring>
+          #include <ctime>
+          #include <string>
+
+          #define TAG "Screensaver"
+
+          // Cianjur, Jawa Barat
+          #define WEATHER_URL \
+              "https://api.open-meteo.com/v1/forecast?latitude=-6.82&longitude=107.14" \
+              "&current=temperature_2m,weather_code,is_day&timezone=Asia%2FJakarta"
+
+          static int64_t NowMs() {
+              return esp_timer_get_time() / 1000;
+          }
+
+          Screensaver::Screensaver(Display* display, uint32_t idle_ms) : display_(display), idle_ms_(idle_ms) {
+              last_activity_ms_ = NowMs();
+              next_weather_ms_ = NowMs() + 20 * 1000;
+              xTaskCreate(&Screensaver::TaskEntry, "screensaver", 12288, this, 2, nullptr);
+          }
+
+          void Screensaver::TaskEntry(void* arg) {
+              static_cast<Screensaver*>(arg)->Loop();
+              vTaskDelete(nullptr);
+          }
+
+          void Screensaver::NotifyActivity() {
+              last_activity_ms_ = NowMs();
+              if (visible_) {
+                  Hide();
+              }
+          }
+
+          bool Screensaver::EnsureUi() {
+              if (img_ != nullptr) {
+                  return true;
+              }
+              lv_display_t* disp = lv_display_get_default();
+              if (disp == nullptr) {
+                  return false;
+              }
+              w_ = lv_display_get_horizontal_resolution(disp);
+              h_ = lv_display_get_vertical_resolution(disp);
+              size_t bytes = (size_t)w_ * h_ * 2;
+              buf_ = (uint8_t*)heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+              if (buf_ == nullptr) {
+                  buf_ = (uint8_t*)heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_8BIT);
+              }
+              if (buf_ == nullptr) {
+                  ESP_LOGE(TAG, "Memori untuk layar idle tidak cukup");
+                  return false;
+              }
+              memset(buf_, 0, bytes);
+
+              memset(&dsc_, 0, sizeof(dsc_));
+              dsc_.header.magic = LV_IMAGE_HEADER_MAGIC;
+              dsc_.header.cf = LV_COLOR_FORMAT_RGB565;
+              dsc_.header.w = w_;
+              dsc_.header.h = h_;
+              dsc_.header.stride = w_ * 2;
+              dsc_.data_size = bytes;
+              dsc_.data = buf_;
+
+              img_ = lv_image_create(lv_layer_top());
+              lv_image_set_src(img_, &dsc_);
+              lv_obj_set_pos(img_, 0, 0);
+              lv_obj_add_flag(img_, LV_OBJ_FLAG_HIDDEN);
+              return true;
+          }
+
+          void Screensaver::Render() {
+              saver::State st;
+              time_t now = time(nullptr);
+              struct tm tm_now;
+              localtime_r(&now, &tm_now);
+              if (tm_now.tm_year >= 2025 - 1900) {
+                  st.has_time = true;
+                  st.hour = tm_now.tm_hour;
+                  st.min = tm_now.tm_min;
+                  st.sec = tm_now.tm_sec;
+                  st.wday = tm_now.tm_wday;
+                  st.mday = tm_now.tm_mday;
+                  st.mon = tm_now.tm_mon;
+              } else {
+                  st.sec = (int)(NowMs() / 1000);
+              }
+              st.has_weather = has_weather_;
+              st.temp = temp_;
+              st.code = code_;
+              st.is_day = is_day_;
+              saver::Render(reinterpret_cast<uint16_t*>(buf_), w_, h_, st);
+              lv_obj_invalidate(img_);
+              last_render_ms_ = NowMs();
+          }
+
+          void Screensaver::Show() {
+              DisplayLockGuard lock(display_);
+              if (!lock || !EnsureUi()) {
+                  return;
+              }
+              Render();
+              lv_obj_remove_flag(img_, LV_OBJ_FLAG_HIDDEN);
+              lv_obj_move_foreground(img_);
+              visible_ = true;
+          }
+
+          void Screensaver::Hide() {
+              DisplayLockGuard lock(display_);
+              if (img_ != nullptr) {
+                  lv_obj_add_flag(img_, LV_OBJ_FLAG_HIDDEN);
+              }
+              visible_ = false;
+          }
+
+          bool Screensaver::FetchWeather() {
+              auto network = Board::GetInstance().GetNetwork();
+              if (network == nullptr) {
+                  return false;
+              }
+              auto http = network->CreateHttp(0);
+              http->SetHeader("User-Agent", "Tiara-ESP32");
+              if (auto opened = http->Open("GET", WEATHER_URL); !opened) {
+                  ESP_LOGW(TAG, "Gagal membuka koneksi cuaca");
+                  return false;
+              }
+              auto status = http->GetStatusCode();
+              if (!status || *status != 200) {
+                  ESP_LOGW(TAG, "Cuaca: status HTTP tidak 200");
+                  http->Close();
+                  return false;
+              }
+              std::string body = http->ReadAll();
+              http->Close();
+
+              cJSON* root = cJSON_Parse(body.c_str());
+              if (root == nullptr) {
+                  return false;
+              }
+              bool ok = false;
+              cJSON* cur = cJSON_GetObjectItem(root, "current");
+              if (cJSON_IsObject(cur)) {
+                  cJSON* temp = cJSON_GetObjectItem(cur, "temperature_2m");
+                  cJSON* code = cJSON_GetObjectItem(cur, "weather_code");
+                  cJSON* day = cJSON_GetObjectItem(cur, "is_day");
+                  if (cJSON_IsNumber(temp) && cJSON_IsNumber(code)) {
+                      temp_ = (int)lround(temp->valuedouble);
+                      code_ = code->valueint;
+                      is_day_ = !cJSON_IsNumber(day) || day->valueint != 0;
+                      has_weather_ = true;
+                      ok = true;
+                      ESP_LOGI(TAG, "Cuaca Cianjur: %d C, kode %d", temp_, code_);
+                  }
+              }
+              cJSON_Delete(root);
+              return ok;
+          }
+
+          void Screensaver::Loop() {
+              while (true) {
+                  vTaskDelay(pdMS_TO_TICKS(500));
+                  int64_t now = NowMs();
+
+                  if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) {
+                      last_activity_ms_ = now;
+                      if (visible_) {
+                          Hide();
+                      }
+                      continue;
+                  }
+
+                  if (!visible_ && now - last_activity_ms_ >= (int64_t)idle_ms_) {
+                      Show();
+                  }
+                  if (visible_ && now - last_render_ms_ >= 1000) {
+                      DisplayLockGuard lock(display_);
+                      if (lock && visible_) {
+                          Render();
+                      }
+                  }
+
+                  if (now >= next_weather_ms_) {
+                      bool ok = FetchWeather();
+                      next_weather_ms_ = NowMs() + (ok ? 30 * 60 * 1000 : 2 * 60 * 1000);
+                  }
+              }
+          }
+          CPP3
+          cat > main/boards/bread-compact-wifi-lcd/alarm_manager.h <<'CPP4'
+          #pragma once
+
+          #include <atomic>
+          #include <cstdint>
+          #include <mutex>
+          #include <string>
+          #include <vector>
+
+          #include <lvgl.h>
+
+          #include "display/display.h"
+
+          // Alarm dan pengingat yang bisa disetel lewat suara (alat MCP self.alarm.*).
+          // Tersimpan di NVS, jadi tetap ada setelah mati / deep sleep.
+          class AlarmManager {
+          public:
+              explicit AlarmManager(Display* display);
+
+              // Hentikan bunyi alarm (dipanggil saat tombol ditekan).
+              void Dismiss();
+
+              // Waktu alarm terdekat (detik, sama dengan time()), atau 0 bila tidak ada.
+              int64_t NextAlarmEpoch();
+
+          private:
+              struct Item {
+                  int id;
+                  int64_t when;
+                  std::string text;
+                  bool daily;
+              };
+
+              static void TaskEntry(void* arg);
+              void Loop();
+              void RegisterTools();
+              void Load();
+              void Save();   // mutex_ harus sudah dipegang
+              std::string AddAlarm(int64_t when, const std::string& text, bool daily);
+              void StartRing(const Item& item);
+              void EndRing();
+              bool EnsureUi();
+              void RenderAlert(bool has_time);
+
+              Display* display_;
+              std::mutex mutex_;
+              std::vector<Item> items_;
+              int next_id_ = 1;
+
+              std::atomic<bool> ringing_{false};
+              int ring_state_ = 0;
+              int64_t ring_start_ms_ = 0;
+              int64_t last_sound_ms_ = 0;
+              int sound_index_ = 0;
+              std::string alert_title_;
+              std::string alert_text_;
+
+              lv_obj_t* img_ = nullptr;
+              lv_image_dsc_t dsc_ = {};
+              uint8_t* buf_ = nullptr;
+              int w_ = 0;
+              int h_ = 0;
+          };
+          CPP4
+          cat > main/boards/bread-compact-wifi-lcd/alarm_manager.cc <<'CPP5'
+          #include "alarm_manager.h"
+          #include "screensaver_render.h"
+
+          #include "application.h"
+          #include "assets/lang_config.h"
+          #include "board.h"
+          #include "mcp_server.h"
+          #include "settings.h"
+
+          #include <cJSON.h>
+          #include <esp_heap_caps.h>
+          #include <esp_log.h>
+          #include <esp_timer.h>
+          #include <freertos/FreeRTOS.h>
+          #include <freertos/task.h>
+
+          #include <algorithm>
+          #include <cstdio>
+          #include <cstring>
+          #include <ctime>
+
+          #define TAG "AlarmManager"
+
+          static const int kMaxAlarms = 10;
+          static const int64_t kGraceSeconds = 15 * 60;   // alarm yang terlewat lebih dari ini diabaikan
+          static const int64_t kRingMs = 60 * 1000;       // bunyi maksimal 1 menit
+
+          static int64_t NowMs() {
+              return esp_timer_get_time() / 1000;
+          }
+
+          static bool ClockValid(time_t* now) {
+              time_t t = time(nullptr);
+              struct tm tm_now;
+              localtime_r(&t, &tm_now);
+              if (now != nullptr) {
+                  *now = t;
+              }
+              return tm_now.tm_year >= 2025 - 1900;
+          }
+
+          static std::string Json(cJSON* obj) {
+              char* s = cJSON_PrintUnformatted(obj);
+              std::string out = s ? s : "{}";
+              if (s) {
+                  cJSON_free(s);
+              }
+              cJSON_Delete(obj);
+              return out;
+          }
+
+          static std::string Fail(const char* message) {
+              cJSON* o = cJSON_CreateObject();
+              cJSON_AddBoolToObject(o, "success", false);
+              cJSON_AddStringToObject(o, "error", message);
+              return Json(o);
+          }
+
+          static std::string Trim(const std::string& s) {
+              std::string out = s.substr(0, 60);
+              while (!out.empty() && (out.back() == ' ' || out.back() == '\n')) {
+                  out.pop_back();
+              }
+              return out;
+          }
+
+          AlarmManager::AlarmManager(Display* display) : display_(display) {
+              Load();
+              RegisterTools();
+              xTaskCreate(&AlarmManager::TaskEntry, "alarm", 6144, this, 2, nullptr);
+          }
+
+          void AlarmManager::TaskEntry(void* arg) {
+              static_cast<AlarmManager*>(arg)->Loop();
+              vTaskDelete(nullptr);
+          }
+
+          void AlarmManager::Load() {
+              std::string data;
+              {
+                  Settings settings("alarm");
+                  data = settings.GetString("data", "[]");
+              }
+              cJSON* root = cJSON_Parse(data.c_str());
+              if (root == nullptr) {
+                  return;
+              }
+              std::lock_guard<std::mutex> lock(mutex_);
+              cJSON* e = nullptr;
+              cJSON_ArrayForEach(e, root) {
+                  cJSON* id = cJSON_GetObjectItem(e, "id");
+                  cJSON* when = cJSON_GetObjectItem(e, "w");
+                  cJSON* text = cJSON_GetObjectItem(e, "t");
+                  cJSON* daily = cJSON_GetObjectItem(e, "d");
+                  if (!cJSON_IsNumber(id) || !cJSON_IsNumber(when)) {
+                      continue;
+                  }
+                  Item item;
+                  item.id = id->valueint;
+                  item.when = (int64_t)when->valuedouble;
+                  item.text = cJSON_IsString(text) ? text->valuestring : "";
+                  item.daily = cJSON_IsNumber(daily) && daily->valueint != 0;
+                  items_.push_back(item);
+                  next_id_ = std::max(next_id_, item.id + 1);
+              }
+              cJSON_Delete(root);
+              ESP_LOGI(TAG, "%d alarm dimuat", (int)items_.size());
+          }
+
+          void AlarmManager::Save() {
+              cJSON* arr = cJSON_CreateArray();
+              for (const auto& item : items_) {
+                  cJSON* o = cJSON_CreateObject();
+                  cJSON_AddNumberToObject(o, "id", item.id);
+                  cJSON_AddNumberToObject(o, "w", (double)item.when);
+                  cJSON_AddStringToObject(o, "t", item.text.c_str());
+                  cJSON_AddNumberToObject(o, "d", item.daily ? 1 : 0);
+                  cJSON_AddItemToArray(arr, o);
+              }
+              char* s = cJSON_PrintUnformatted(arr);
+              if (s != nullptr) {
+                  Settings settings("alarm", true);
+                  settings.SetString("data", s);
+                  cJSON_free(s);
+              }
+              cJSON_Delete(arr);
+          }
+
+          int64_t AlarmManager::NextAlarmEpoch() {
+              std::lock_guard<std::mutex> lock(mutex_);
+              int64_t best = 0;
+              for (const auto& item : items_) {
+                  if (best == 0 || item.when < best) {
+                      best = item.when;
+                  }
+              }
+              return best;
+          }
+
+          std::string AlarmManager::AddAlarm(int64_t when, const std::string& text, bool daily) {
+              time_t now;
+              if (!ClockValid(&now)) {
+                  return Fail("Jam perangkat belum sinkron dengan internet, coba lagi sebentar lagi.");
+              }
+              std::lock_guard<std::mutex> lock(mutex_);
+              if ((int)items_.size() >= kMaxAlarms) {
+                  return Fail("Alarm sudah penuh (maksimal 10). Hapus beberapa dulu.");
+              }
+              Item item{next_id_++, when, Trim(text), daily};
+              items_.push_back(item);
+              Save();
+
+              struct tm t;
+              time_t w = (time_t)when;
+              localtime_r(&w, &t);
+              char when_str[32];
+              snprintf(when_str, sizeof(when_str), "%02d:%02d", t.tm_hour, t.tm_min);
+
+              cJSON* o = cJSON_CreateObject();
+              cJSON_AddBoolToObject(o, "success", true);
+              cJSON_AddNumberToObject(o, "id", item.id);
+              cJSON_AddStringToObject(o, "rings_at", when_str);
+              cJSON_AddNumberToObject(o, "in_minutes", (double)((when - now + 59) / 60));
+              cJSON_AddStringToObject(o, "label", item.text.c_str());
+              cJSON_AddBoolToObject(o, "repeat_daily", daily);
+              return Json(o);
+          }
+
+          void AlarmManager::RegisterTools() {
+              auto& mcp = McpServer::GetInstance();
+
+              mcp.AddTool("self.alarm.set_at",
+                  "Set an alarm clock or reminder that rings at a specific clock time (24-hour, local time WIB). "
+                  "It rings today if that time is still ahead, otherwise tomorrow. "
+                  "Use for requests like 'bangunkan aku jam 6 pagi' or 'ingatkan jam 3 sore untuk rapat'. "
+                  "Put what the person must be reminded of in 'label' (short, plain Indonesian words, may be empty for a plain alarm). "
+                  "Set repeat_daily to true for an alarm that should ring every day.",
+                  PropertyList({
+                      Property("hour", kPropertyTypeInteger, 0, 23),
+                      Property("minute", kPropertyTypeInteger, 0, 0, 59),
+                      Property("label", kPropertyTypeString, std::string("")),
+                      Property("repeat_daily", kPropertyTypeBoolean, false),
+                  }),
+                  [this](const PropertyList& p) -> ReturnValue {
+                      time_t now;
+                      if (!ClockValid(&now)) {
+                          return Fail("Jam perangkat belum sinkron dengan internet, coba lagi sebentar lagi.");
+                      }
+                      struct tm t;
+                      localtime_r(&now, &t);
+                      t.tm_hour = p["hour"].value<int>();
+                      t.tm_min = p["minute"].value<int>();
+                      t.tm_sec = 0;
+                      time_t target = mktime(&t);
+                      if (target <= now) {
+                          target += 24 * 60 * 60;
+                      }
+                      return AddAlarm(target, p["label"].value<std::string>(), p["repeat_daily"].value<bool>());
+                  });
+
+              mcp.AddTool("self.alarm.set_in",
+                  "Set a timer or reminder that rings after a delay from now. "
+                  "Use for requests like 'ingatkan 10 menit lagi', 'timer 30 detik' or 'bangunkan aku 2 jam lagi'. "
+                  "Give the delay as minutes and/or seconds. Put what to be reminded of in 'label' (short, plain Indonesian words, may be empty).",
+                  PropertyList({
+                      Property("minutes", kPropertyTypeInteger, 0, 0, 10080),
+                      Property("seconds", kPropertyTypeInteger, 0, 0, 59),
+                      Property("label", kPropertyTypeString, std::string("")),
+                  }),
+                  [this](const PropertyList& p) -> ReturnValue {
+                      int total = p["minutes"].value<int>() * 60 + p["seconds"].value<int>();
+                      if (total <= 0) {
+                          return Fail("Waktunya harus lebih dari nol.");
+                      }
+                      time_t now;
+                      if (!ClockValid(&now)) {
+                          return Fail("Jam perangkat belum sinkron dengan internet, coba lagi sebentar lagi.");
+                      }
+                      return AddAlarm((int64_t)now + total, p["label"].value<std::string>(), false);
+                  });
+
+              mcp.AddTool("self.alarm.list",
+                  "List all alarms and reminders that are currently set (id, time, label, repeat).",
+                  PropertyList(),
+                  [this](const PropertyList&) -> ReturnValue {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      cJSON* o = cJSON_CreateObject();
+                      cJSON* arr = cJSON_AddArrayToObject(o, "alarms");
+                      for (const auto& item : items_) {
+                          struct tm t;
+                          time_t w = (time_t)item.when;
+                          localtime_r(&w, &t);
+                          char s[32];
+                          snprintf(s, sizeof(s), "%02d:%02d %02d/%02d", t.tm_hour, t.tm_min, t.tm_mday, t.tm_mon + 1);
+                          cJSON* a = cJSON_CreateObject();
+                          cJSON_AddNumberToObject(a, "id", item.id);
+                          cJSON_AddStringToObject(a, "rings_at", s);
+                          cJSON_AddStringToObject(a, "label", item.text.c_str());
+                          cJSON_AddBoolToObject(a, "repeat_daily", item.daily);
+                          cJSON_AddItemToArray(arr, a);
+                      }
+                      return Json(o);
+                  });
+
+              mcp.AddTool("self.alarm.cancel",
+                  "Cancel an alarm or reminder by its id (see self.alarm.list). Use id 0 to cancel all of them. "
+                  "Also stops an alarm that is ringing right now.",
+                  PropertyList({
+                      Property("id", kPropertyTypeInteger, 0, 0, 100000),
+                  }),
+                  [this](const PropertyList& p) -> ReturnValue {
+                      int id = p["id"].value<int>();
+                      Dismiss();
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      size_t before = items_.size();
+                      if (id == 0) {
+                          items_.clear();
+                      } else {
+                          items_.erase(std::remove_if(items_.begin(), items_.end(),
+                                                      [id](const Item& i) { return i.id == id; }),
+                                       items_.end());
+                      }
+                      Save();
+                      cJSON* o = cJSON_CreateObject();
+                      cJSON_AddBoolToObject(o, "success", true);
+                      cJSON_AddNumberToObject(o, "removed", (double)(before - items_.size()));
+                      return Json(o);
+                  });
+          }
+
+          bool AlarmManager::EnsureUi() {
+              if (img_ != nullptr) {
+                  return true;
+              }
+              lv_display_t* disp = lv_display_get_default();
+              if (disp == nullptr) {
+                  return false;
+              }
+              w_ = lv_display_get_horizontal_resolution(disp);
+              h_ = lv_display_get_vertical_resolution(disp);
+              size_t bytes = (size_t)w_ * h_ * 2;
+              buf_ = (uint8_t*)heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+              if (buf_ == nullptr) {
+                  buf_ = (uint8_t*)heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_8BIT);
+              }
+              if (buf_ == nullptr) {
+                  ESP_LOGE(TAG, "Memori untuk layar alarm tidak cukup");
+                  return false;
+              }
+              memset(buf_, 0, bytes);
+
+              memset(&dsc_, 0, sizeof(dsc_));
+              dsc_.header.magic = LV_IMAGE_HEADER_MAGIC;
+              dsc_.header.cf = LV_COLOR_FORMAT_RGB565;
+              dsc_.header.w = w_;
+              dsc_.header.h = h_;
+              dsc_.header.stride = w_ * 2;
+              dsc_.data_size = bytes;
+              dsc_.data = buf_;
+
+              img_ = lv_image_create(lv_layer_top());
+              lv_image_set_src(img_, &dsc_);
+              lv_obj_set_pos(img_, 0, 0);
+              lv_obj_add_flag(img_, LV_OBJ_FLAG_HIDDEN);
+              return true;
+          }
+
+          // display_ harus sudah terkunci
+          void AlarmManager::RenderAlert(bool has_time) {
+              time_t now = time(nullptr);
+              struct tm t;
+              localtime_r(&now, &t);
+              int phase = (int)((NowMs() / 500) & 1);
+              saver::RenderAlert(reinterpret_cast<uint16_t*>(buf_), w_, h_, alert_title_.c_str(), alert_text_.c_str(),
+                                 t.tm_hour, t.tm_min, phase, has_time);
+              lv_obj_invalidate(img_);
+          }
+
+          void AlarmManager::StartRing(const Item& item) {
+              alert_title_ = item.text.empty() ? "ALARM" : "PENGINGAT";
+              alert_text_ = item.text;
+              ring_state_ = (int)Application::GetInstance().GetDeviceState();
+              ring_start_ms_ = NowMs();
+              last_sound_ms_ = 0;
+              sound_index_ = 0;
+              {
+                  DisplayLockGuard lock(display_);
+                  if (lock && EnsureUi()) {
+                      RenderAlert(true);
+                      lv_obj_remove_flag(img_, LV_OBJ_FLAG_HIDDEN);
+                      lv_obj_move_foreground(img_);
+                  }
+              }
+              ringing_ = true;
+              ESP_LOGI(TAG, "Alarm berbunyi: %s", item.text.c_str());
+          }
+
+          void AlarmManager::EndRing() {
+              ringing_ = false;
+              DisplayLockGuard lock(display_);
+              if (img_ != nullptr) {
+                  lv_obj_add_flag(img_, LV_OBJ_FLAG_HIDDEN);
+              }
+          }
+
+          void AlarmManager::Dismiss() {
+              if (ringing_) {
+                  EndRing();
+              }
+          }
+
+          void AlarmManager::Loop() {
+              while (true) {
+                  vTaskDelay(pdMS_TO_TICKS(500));
+                  int64_t now_ms = NowMs();
+
+                  if (ringing_) {
+                      int state = (int)Application::GetInstance().GetDeviceState();
+                      bool interaksi = (state == (int)kDeviceStateListening || state == (int)kDeviceStateSpeaking ||
+                                        state == (int)kDeviceStateConnecting) && state != ring_state_;
+                      if (now_ms - ring_start_ms_ > kRingMs || interaksi) {
+                          EndRing();
+                          continue;
+                      }
+                      if (now_ms - last_sound_ms_ >= 3000) {
+                          last_sound_ms_ = now_ms;
+                          Application::GetInstance().PlaySound(Lang::Sounds::OGG_BELL);
+                          sound_index_++;
+                      }
+                      DisplayLockGuard lock(display_);
+                      if (lock && ringing_) {
+                          RenderAlert(true);
+                      }
+                      continue;
+                  }
+
+                  time_t now;
+                  if (!ClockValid(&now)) {
+                      continue;
+                  }
+
+                  Item due{};
+                  bool have = false;
+                  bool ring = false;
+                  {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      for (auto it = items_.begin(); it != items_.end(); ++it) {
+                          if (it->when > now) {
+                              continue;
+                          }
+                          ring = (now - it->when) <= kGraceSeconds;
+                          due = *it;
+                          have = true;
+                          if (it->daily) {
+                              while (it->when <= now) {
+                                  it->when += 24 * 60 * 60;
+                              }
+                          } else {
+                              items_.erase(it);
+                          }
+                          Save();
+                          break;
+                      }
+                  }
+                  if (have && ring) {
+                      StartRing(due);
+                  }
+              }
+          }
+          CPP5
+          cat > main/boards/bread-compact-wifi-lcd/hiburan_core.h <<'CPP6'
+          #pragma once
+
+          // Logika dan gambar piksel untuk modul hiburan Tiara:
+          // hangman, snake, dadu, koin, jam pasir. Murni C++ (tanpa ESP-IDF / LVGL),
+          // jadi bisa diuji di komputer biasa.
+
+          #include <cmath>
+          #include <cstdint>
+          #include <cstdio>
+          #include <cstring>
+
+          #include "screensaver_render.h"
+
+          namespace fun {
+
+          using saver::Canvas;
+          using saver::DrawCentered;
+          using saver::DrawText;
+          using saver::Rgb;
+          using saver::TextWidth;
+
+          // ---------------------------------------------------------------- umum
+
+          struct Rng {
+              uint32_t s = 2463534242u;
+              void Seed(uint32_t v) { s = v ? v : 2463534242u; }
+              uint32_t Next() {
+                  s ^= s << 13;
+                  s ^= s >> 17;
+                  s ^= s << 5;
+                  return s;
+              }
+              int Range(int n) { return n <= 1 ? 0 : (int)(Next() % (uint32_t)n); }
+          };
+
+          inline void Fill(uint16_t* buf, int w, int h, uint16_t c1, uint16_t c2) {
+              for (int y = 0; y < h; y++) {
+                  uint16_t c = (y & 1) ? c2 : c1;
+                  for (int x = 0; x < w; x++) buf[y * w + x] = c;
+              }
+          }
+
+          inline void Frame(Canvas& cv, int W, int H, uint16_t c) {
+              cv.Rect(0, 0, W, 2, c);
+              cv.Rect(0, H - 2, W, 2, c);
+              cv.Rect(0, 0, 2, H, c);
+              cv.Rect(W - 2, 0, 2, H, c);
+          }
+
+          inline void Line(Canvas& cv, int x0, int y0, int x1, int y1, int th, uint16_t c) {
+              int dx = x1 > x0 ? x1 - x0 : x0 - x1;
+              int dy = y1 > y0 ? y0 - y1 : y1 - y0;  // negatif
+              int sx = x0 < x1 ? 1 : -1;
+              int sy = y0 < y1 ? 1 : -1;
+              int err = dx + dy;
+              while (true) {
+                  cv.Rect(x0, y0, th, th, c);
+                  if (x0 == x1 && y0 == y1) break;
+                  int e2 = 2 * err;
+                  if (e2 >= dy) {
+                      err += dy;
+                      x0 += sx;
+                  }
+                  if (e2 <= dx) {
+                      err += dx;
+                      y0 += sy;
+                  }
+              }
+          }
+
+          inline void Circle(Canvas& cv, int cx, int cy, int r, uint16_t c, bool filled) {
+              for (int y = -r; y <= r; y++)
+                  for (int x = -r; x <= r; x++) {
+                      int d = x * x + y * y;
+                      if (d <= r * r && (filled || d >= (r - 1) * (r - 1))) cv.Px(cx + x, cy + y, c);
+                  }
+          }
+
+          inline void Ellipse(Canvas& cv, int cx, int cy, int rx, int ry, uint16_t c) {
+              for (int y = -ry; y <= ry; y++) {
+                  double t = 1.0 - (double)(y * y) / (double)(ry * ry);
+                  if (t < 0) continue;
+                  int hw = (int)(rx * std::sqrt(t) + 0.5);
+                  cv.Rect(cx - hw, cy + y, hw * 2 + 1, 1, c);
+              }
+          }
+
+          inline const char* kHeart[6] = {".XX.XX.", "XXXXXXX", "XXXXXXX", ".XXXXX.", "..XXX..", "...X..."};
+
+          inline void DrawHeart(Canvas& cv, int x, int y, int scale, uint16_t c) {
+              for (int r = 0; r < 6; r++)
+                  for (int k = 0; k < 7; k++)
+                      if (kHeart[r][k] == 'X') cv.Rect(x + k * scale, y + r * scale, scale, scale, c);
+          }
+
+          // ---------------------------------------------------------------- hangman
+
+          static const int kCatCount = 5;
+          static const int kWordsPerCat = 15;
+          static const char* const kCatNames[kCatCount] = {"HEWAN", "BUAH", "KOTA", "BENDA", "MAKANAN"};
+          static const char* const kWords[kCatCount][kWordsPerCat] = {
+              {"KUCING", "KELINCI", "HARIMAU", "GAJAH", "JERAPAH", "KERBAU", "KAMBING", "MONYET", "BUAYA", "KODOK",
+               "PENYU", "BADAK", "SINGA", "ZEBRA", "KANGURU"},
+              {"MANGGA", "PISANG", "JERUK", "SEMANGKA", "NANAS", "DURIAN", "APEL", "ANGGUR", "RAMBUTAN", "SALAK",
+               "PEPAYA", "JAMBU", "MELON", "ALPUKAT", "MANGGIS"},
+              {"BANDUNG", "JAKARTA", "SURABAYA", "MEDAN", "CIANJUR", "BOGOR", "MALANG", "SEMARANG", "PADANG", "MAKASSAR",
+               "BEKASI", "DEPOK", "YOGYAKARTA", "PALEMBANG", "PONTIANAK"},
+              {"MEJA", "KURSI", "LEMARI", "BANTAL", "PAYUNG", "SEPATU", "TOPI", "KACAMATA", "PENSIL", "TELEPON",
+               "KIPAS", "PINTU", "JENDELA", "SENDOK", "KOMPOR"},
+              {"RENDANG", "SATE", "BAKSO", "SOTO", "KETUPAT", "PEMPEK", "SEBLAK", "CILOK", "BUBUR", "GORENGAN",
+               "LONTONG", "TEMPE", "TAHU", "SERABI", "CENDOL"},
+          };
+
+          struct Hangman {
+              enum Status { kIdle, kPlaying, kWon, kLost };
+              enum Result { kHit, kMiss, kRepeat, kInvalid };
+              static const int kMaxWrong = 6;
+
+              Status status = kIdle;
+              char word[16] = "";
+              int cat = 0;
+              bool guessed[26] = {};
+              char wrong_letters[8] = "";
+              int wrong = 0;
+
+              // Pilih kategori dari kata bebas ("hewan", "buah", ...); kosong / tidak dikenal = acak.
+              static int CategoryFromText(const char* t) {
+                  char low[24] = "";
+                  int n = 0;
+                  for (; t != nullptr && t[n] != 0 && n < 23; n++) {
+                      char c = t[n];
+                      low[n] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+                  }
+                  low[n] = 0;
+                  if (strstr(low, "hewan") || strstr(low, "binatang") || strstr(low, "animal")) return 0;
+                  if (strstr(low, "buah") || strstr(low, "fruit")) return 1;
+                  if (strstr(low, "kota") || strstr(low, "city")) return 2;
+                  if (strstr(low, "benda") || strstr(low, "barang") || strstr(low, "object")) return 3;
+                  if (strstr(low, "makan") || strstr(low, "food")) return 4;
+                  return -1;
+              }
+
+              void Start(int category, Rng& rng) {
+                  cat = (category >= 0 && category < kCatCount) ? category : rng.Range(kCatCount);
+                  const char* w = kWords[cat][rng.Range(kWordsPerCat)];
+                  strncpy(word, w, sizeof(word) - 1);
+                  word[sizeof(word) - 1] = 0;
+                  memset(guessed, 0, sizeof(guessed));
+                  wrong = 0;
+                  wrong_letters[0] = 0;
+                  status = kPlaying;
+              }
+
+              int Length() const { return (int)strlen(word); }
+              const char* CategoryName() const { return kCatNames[cat]; }
+              bool Revealed(int i) const { return guessed[word[i] - 'A']; }
+              bool Finished() const { return status == kWon || status == kLost; }
+
+              bool AllRevealed() const {
+                  for (int i = 0; word[i]; i++)
+                      if (!Revealed(i)) return false;
+                  return true;
+              }
+
+              void AddWrong(char c) {
+                  wrong++;
+                  int n = (int)strlen(wrong_letters);
+                  if (c != 0 && n < 7) {
+                      wrong_letters[n] = c;
+                      wrong_letters[n + 1] = 0;
+                  }
+                  if (wrong >= kMaxWrong) status = kLost;
+              }
+
+              Result Guess(char c, int* count) {
+                  if (count != nullptr) *count = 0;
+                  if (status != kPlaying) return kInvalid;
+                  if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+                  if (c < 'A' || c > 'Z') return kInvalid;
+                  if (guessed[c - 'A']) return kRepeat;
+                  // huruf salah juga ditandai agar tidak dihitung dua kali
+                  guessed[c - 'A'] = true;
+                  int n = 0;
+                  for (int i = 0; word[i]; i++)
+                      if (word[i] == c) n++;
+                  if (count != nullptr) *count = n;
+                  if (n == 0) {
+                      AddWrong(c);
+                      return kMiss;
+                  }
+                  if (AllRevealed()) status = kWon;
+                  return kHit;
+              }
+
+              // Menebak seluruh kata. Benar = menang, salah = kehilangan satu nyawa.
+              Result GuessWord(const char* g) {
+                  if (status != kPlaying || g == nullptr) return kInvalid;
+                  char up[16] = "";
+                  int n = 0;
+                  for (int i = 0; g[i] && n < 15; i++) {
+                      char c = g[i];
+                      if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+                      if (c >= 'A' && c <= 'Z') up[n++] = c;
+                  }
+                  up[n] = 0;
+                  if (n == 0) return kInvalid;
+                  if (strcmp(up, word) == 0) {
+                      for (int i = 0; word[i]; i++) guessed[word[i] - 'A'] = true;
+                      status = kWon;
+                      return kHit;
+                  }
+                  AddWrong(0);
+                  return kMiss;
+              }
+
+              // "K _ C _ N G"
+              void Masked(char* out, size_t cap) const {
+                  size_t k = 0;
+                  for (int i = 0; word[i] && k + 3 < cap; i++) {
+                      if (i > 0) out[k++] = ' ';
+                      out[k++] = Revealed(i) ? word[i] : '_';
+                  }
+                  out[k] = 0;
+              }
+          };
+
+          inline void RenderHangman(uint16_t* buf, int w, int h, const Hangman& hm, int phase) {
+              Fill(buf, w, h, Rgb(0x0B, 0x10, 0x26), Rgb(0x0E, 0x14, 0x30));
+              const int W = 128, H = 160;
+              Canvas cv(buf, w, h, (w - W) / 2, (h - H) / 2);
+
+              const uint16_t frame = Rgb(0x2E, 0x4A, 0x9A);
+              const uint16_t wood = Rgb(0xB5, 0x7A, 0x32), wood_d = Rgb(0x6E, 0x45, 0x18);
+              const uint16_t rope = Rgb(0xE8, 0xE0, 0xC8);
+              const uint16_t man = Rgb(0x5A, 0xE0, 0xFF);
+              const uint16_t red = Rgb(0xFF, 0x4A, 0x5A);
+              const uint16_t amber = Rgb(0xFF, 0xB0, 0x00), amber_sh = Rgb(0x6B, 0x3D, 0x00);
+              const uint16_t pink = Rgb(0xFF, 0x6E, 0xC7), pink_sh = Rgb(0x66, 0x1A, 0x4A);
+              const uint16_t gray = Rgb(0x9A, 0xA8, 0xD0);
+              const uint16_t white = Rgb(0xF2, 0xF6, 0xFF);
+              const uint16_t dim = Rgb(0x2A, 0x30, 0x58);
+
+              Frame(cv, W, H, frame);
+              DrawCentered(cv, "HANGMAN", W / 2, 7, 2, pink, pink_sh, true);
+
+              // Tiang gantung
+              cv.Rect(6, 94, 52, 3, wood);
+              cv.Rect(6, 97, 52, 1, wood_d);
+              cv.Rect(16, 28, 3, 66, wood);
+              cv.Rect(16, 28, 36, 3, wood);
+              Line(cv, 16, 41, 28, 29, 2, wood);
+              cv.Rect(48, 31, 2, 10, rope);
+
+              const int n = hm.wrong;
+              const bool lost = hm.status == Hangman::kLost;
+              if (n >= 1) {
+                  Circle(cv, 49, 47, 6, man, false);
+                  if (lost) {  // mata silang
+                      Line(cv, 46, 44, 48, 46, 1, red);
+                      Line(cv, 48, 44, 46, 46, 1, red);
+                      Line(cv, 50, 44, 52, 46, 1, red);
+                      Line(cv, 52, 44, 50, 46, 1, red);
+                  } else {
+                      cv.Rect(46, 45, 2, 2, man);
+                      cv.Rect(51, 45, 2, 2, man);
+                      cv.Rect(47, 50, 5, 1, man);
+                  }
+              }
+              if (n >= 2) Line(cv, 49, 53, 49, 72, 2, man);
+              if (n >= 3) Line(cv, 49, 57, 39, 66, 2, man);
+              if (n >= 4) Line(cv, 49, 57, 59, 66, 2, man);
+              if (n >= 5) Line(cv, 49, 72, 41, 86, 2, man);
+              if (n >= 6) Line(cv, 49, 72, 57, 86, 2, man);
+
+              // Panel kanan: nyawa dan kategori
+              DrawText(cv, "NYAWA", 74, 28, 1, gray);
+              int left = Hangman::kMaxWrong - n;
+              for (int i = 0; i < Hangman::kMaxWrong; i++) {
+                  DrawHeart(cv, 74 + (i % 3) * 16, 40 + (i / 3) * 16, 2, i < left ? red : dim);
+              }
+              DrawText(cv, "KATEGORI", 74, 76, 1, gray);
+              DrawText(cv, hm.CategoryName(), 74, 86, 1, man);
+
+              // Kata
+              int len = hm.Length();
+              int x0 = (W - (len * 12 - 2)) / 2;
+              for (int i = 0; i < len; i++) {
+                  int x = x0 + i * 12;
+                  bool shown = hm.Revealed(i);
+                  char s[2] = {hm.word[i], 0};
+                  if (shown) {
+                      DrawText(cv, s, x, 106, 2, amber, amber_sh, true);
+                  } else if (lost) {
+                      DrawText(cv, s, x, 106, 2, red);
+                  }
+                  cv.Rect(x, 122, 10, 2, white);
+              }
+
+              // Huruf salah
+              DrawText(cv, "SALAH", 8, 133, 1, gray);
+              for (int i = 0; hm.wrong_letters[i]; i++) {
+                  char s[2] = {hm.wrong_letters[i], 0};
+                  DrawText(cv, s, 44 + i * 12, 130, 2, pink);
+              }
+
+              // Keterangan bawah
+              if (hm.status == Hangman::kWon) {
+                  if (phase) DrawCentered(cv, "MENANG", W / 2, 150, 1, amber);
+              } else if (lost) {
+                  if (phase) DrawCentered(cv, "KALAH", W / 2, 150, 1, red);
+              } else {
+                  DrawCentered(cv, "SEBUT HURUF", W / 2, 150, 1, man);
+              }
+          }
+
+          // ---------------------------------------------------------------- snake
+
+          struct Snake {
+              static const int W = 16, H = 18, MAXLEN = W * H;
+              int x[MAXLEN], y[MAXLEN];
+              int len = 3;
+              int dir = 1;  // 0 atas, 1 kanan, 2 bawah, 3 kiri
+              int queue[2] = {0, 0};
+              int nq = 0;
+              int fx = 0, fy = 0;
+              int score = 0;
+              int best = 0;
+              bool over = false;
+              bool paused = false;
+
+              void Reset(Rng& rng) {
+                  len = 3;
+                  dir = 1;
+                  nq = 0;
+                  score = 0;
+                  over = false;
+                  paused = false;
+                  for (int i = 0; i < len; i++) {
+                      x[i] = 8 - i;
+                      y[i] = 9;
+                  }
+                  PlaceFood(rng);
+              }
+
+              bool Occupied(int cx, int cy) const {
+                  for (int i = 0; i < len; i++)
+                      if (x[i] == cx && y[i] == cy) return true;
+                  return false;
+              }
+
+              void PlaceFood(Rng& rng) {
+                  if (len >= MAXLEN) return;
+                  for (int tries = 0; tries < 400; tries++) {
+                      int cx = rng.Range(W), cy = rng.Range(H);
+                      if (!Occupied(cx, cy)) {
+                          fx = cx;
+                          fy = cy;
+                          return;
+                      }
+                  }
+                  for (int cy = 0; cy < H; cy++)
+                      for (int cx = 0; cx < W; cx++)
+                          if (!Occupied(cx, cy)) {
+                              fx = cx;
+                              fy = cy;
+                              return;
+                          }
+              }
+
+              // belok relatif: -1 kiri, +1 kanan
+              void Turn(int rel) {
+                  if (nq < 2) queue[nq++] = rel;
+              }
+
+              int IntervalMs() const {
+                  int ms = 230 - score * 7;
+                  return ms < 110 ? 110 : ms;
+              }
+
+              // true bila makan
+              bool Step(Rng& rng) {
+                  if (over) return false;
+                  if (nq > 0) {
+                      dir = (dir + queue[0] + 4) % 4;
+                      queue[0] = queue[1];
+                      nq--;
+                  }
+                  static const int dx[4] = {0, 1, 0, -1};
+                  static const int dy[4] = {-1, 0, 1, 0};
+                  int nx = (x[0] + dx[dir] + W) % W;
+                  int ny = (y[0] + dy[dir] + H) % H;
+                  bool eat = (nx == fx && ny == fy);
+                  int check = eat ? len : len - 1;  // ekor akan bergeser kecuali ular tumbuh
+                  for (int i = 0; i < check; i++) {
+                      if (x[i] == nx && y[i] == ny) {
+                          over = true;
+                          if (score > best) best = score;
+                          return false;
+                      }
+                  }
+                  if (eat && len < MAXLEN) len++;
+                  for (int i = len - 1; i > 0; i--) {
+                      x[i] = x[i - 1];
+                      y[i] = y[i - 1];
+                  }
+                  x[0] = nx;
+                  y[0] = ny;
+                  if (eat) {
+                      score++;
+                      if (score > best) best = score;
+                      PlaceFood(rng);
+                  }
+                  return eat;
+              }
+          };
+
+          inline void RenderSnake(uint16_t* buf, int w, int h, const Snake& sn, bool pause_text, int phase) {
+              const int W = 128, H = 160;
+              const uint16_t g1 = Rgb(0x10, 0x2A, 0x1A), g2 = Rgb(0x13, 0x32, 0x20);
+              for (int y = 0; y < h; y++)
+                  for (int x = 0; x < w; x++) buf[y * w + x] = (((x / 8) + (y / 8)) & 1) ? g1 : g2;
+              Canvas cv(buf, w, h, (w - W) / 2, (h - H) / 2);
+
+              const uint16_t head = Rgb(0xB8, 0xFF, 0x60), body = Rgb(0x3C, 0xD2, 0x50), body_d = Rgb(0x1E, 0x8A, 0x34);
+              const uint16_t apple = Rgb(0xFF, 0x3A, 0x4A), leaf = Rgb(0x7A, 0xE0, 0x50);
+              const uint16_t amber = Rgb(0xFF, 0xB0, 0x00), amber_sh = Rgb(0x6B, 0x3D, 0x00);
+              const uint16_t cyan = Rgb(0x5A, 0xE0, 0xFF);
+              const uint16_t red = Rgb(0xFF, 0x4A, 0x5A);
+              const uint16_t white = Rgb(0xF2, 0xF6, 0xFF);
+              const uint16_t panel = Rgb(0x0B, 0x10, 0x26);
+
+              // HUD
+              cv.Rect(0, 0, W, 16, panel);
+              cv.Rect(0, 15, W, 1, Rgb(0x2E, 0x4A, 0x9A));
+              char s[24];
+              snprintf(s, sizeof(s), "SKOR %d", sn.score);
+              DrawText(cv, s, 4, 4, 1, amber);
+              snprintf(s, sizeof(s), "REKOR %d", sn.best);
+              DrawText(cv, s, W - 4 - TextWidth(s, 1), 4, 1, cyan);
+
+              const int oy = 16;
+              // Makanan (apel)
+              {
+                  int px = sn.fx * 8, py = oy + sn.fy * 8;
+                  cv.Rect(px + 2, py + 3, 4, 4, apple);
+                  cv.Rect(px + 1, py + 4, 6, 2, apple);
+                  cv.Rect(px + 3, py + 1, 1, 2, body_d);
+                  cv.Rect(px + 4, py + 1, 2, 1, leaf);
+                  cv.Px(px + 2, py + 4, Rgb(0xFF, 0xA0, 0xA8));
+              }
+              // Ular
+              for (int i = sn.len - 1; i >= 0; i--) {
+                  int px = sn.x[i] * 8, py = oy + sn.y[i] * 8;
+                  cv.Rect(px, py, 8, 8, i == 0 ? head : body);
+                  cv.Rect(px, py + 7, 8, 1, body_d);
+                  cv.Rect(px + 7, py, 1, 8, body_d);
+                  if (i == 0) {
+                      // mata dua titik, menghadap arah gerak
+                      int a, b, c2, d;
+                      switch (sn.dir) {
+                          case 0: a = 1; b = 1; c2 = 5; d = 1; break;
+                          case 1: a = 5; b = 1; c2 = 5; d = 5; break;
+                          case 2: a = 1; b = 5; c2 = 5; d = 5; break;
+                          default: a = 1; b = 1; c2 = 1; d = 5; break;
+                      }
+                      cv.Rect(px + a, py + b, 2, 2, Rgb(0x10, 0x14, 0x30));
+                      cv.Rect(px + c2, py + d, 2, 2, Rgb(0x10, 0x14, 0x30));
+                  }
+              }
+
+              if (sn.over) {
+                  cv.Rect(14, 58, 100, 56, panel);
+                  cv.Rect(14, 58, 100, 2, red);
+                  cv.Rect(14, 112, 100, 2, red);
+                  DrawCentered(cv, "GAME OVER", W / 2, 66, 2, red);
+                  snprintf(s, sizeof(s), "SKOR %d", sn.score);
+                  DrawCentered(cv, s, W / 2, 86, 2, amber, amber_sh, true);
+                  if (phase) DrawCentered(cv, "TALK: ULANG", W / 2, 104, 1, white);
+              } else if (pause_text) {
+                  cv.Rect(24, 66, 80, 28, panel);
+                  cv.Rect(24, 66, 80, 2, cyan);
+                  cv.Rect(24, 92, 80, 2, cyan);
+                  DrawCentered(cv, "JEDA", W / 2, 74, 2, cyan);
+              }
+          }
+
+          // ---------------------------------------------------------------- dadu
+
+          inline void DrawDieFace(Canvas& cv, int x, int y, int size, int v) {
+              const uint16_t body = Rgb(0xF2, 0xF6, 0xFF), shadow = Rgb(0x30, 0x38, 0x70), edge = Rgb(0xB8, 0xC4, 0xE8);
+              const uint16_t pip = (v == 1) ? Rgb(0xE0, 0x2A, 0x3A) : Rgb(0x10, 0x14, 0x30);
+              cv.Rect(x + 3, y + 3, size, size, shadow);
+              cv.Rect(x + 2, y, size - 4, size, body);
+              cv.Rect(x, y + 2, size, size - 4, body);
+              cv.Rect(x + 1, y + 1, size - 2, size - 2, body);
+              cv.Rect(x + 2, y + size - 2, size - 4, 2, edge);
+              int p = size / 6 < 2 ? 2 : size / 6;
+              int a = size / 4, b = size / 2, c = size * 3 / 4;
+              struct P { int px, py; };
+              P pts[6];
+              int n = 0;
+              auto add = [&](int px, int py) { pts[n++] = {px, py}; };
+              switch (v) {
+                  case 1: add(b, b); break;
+                  case 2: add(a, a); add(c, c); break;
+                  case 3: add(a, a); add(b, b); add(c, c); break;
+                  case 4: add(a, a); add(c, a); add(a, c); add(c, c); break;
+                  case 5: add(a, a); add(c, a); add(b, b); add(a, c); add(c, c); break;
+                  default: add(a, a); add(c, a); add(a, b); add(c, b); add(a, c); add(c, c); break;
+              }
+              for (int i = 0; i < n; i++) cv.Rect(x + pts[i].px - p / 2, y + pts[i].py - p / 2, p, p, pip);
+          }
+
+          inline void DrawNumberDie(Canvas& cv, int x, int y, int size, int v) {
+              const uint16_t body = Rgb(0xFF, 0xB0, 0x00), shadow = Rgb(0x6B, 0x3D, 0x00), edge = Rgb(0xC8, 0x80, 0x00);
+              const uint16_t ink = Rgb(0x10, 0x14, 0x30);
+              cv.Rect(x + 3, y + 3, size, size, shadow);
+              cv.Rect(x + 3, y, size - 6, size, body);
+              cv.Rect(x, y + 3, size, size - 6, body);
+              cv.Rect(x + 1, y + 1, size - 2, size - 2, body);
+              cv.Rect(x + 3, y + size - 2, size - 6, 2, edge);
+              char s[8];
+              snprintf(s, sizeof(s), "%d", v);
+              int sc = 4;
+              while (sc > 1 && TextWidth(s, sc) + 6 > size) sc--;
+              DrawText(cv, s, x + (size - TextWidth(s, sc)) / 2, y + (size - 7 * sc) / 2, sc, ink);
+          }
+
+          // vals: nilai tiap dadu; rolling = sedang dikocok (animasi)
+          inline void RenderDice(uint16_t* buf, int w, int h, const int* vals, int count, int sides, bool rolling, int t_ms) {
+              Fill(buf, w, h, Rgb(0x0B, 0x24, 0x1A), Rgb(0x0E, 0x2C, 0x20));  // meja hijau
+              const int W = 128, H = 160;
+              Canvas cv(buf, w, h, (w - W) / 2, (h - H) / 2);
+              const uint16_t frame = Rgb(0x6E, 0x45, 0x18);
+              const uint16_t amber = Rgb(0xFF, 0xB0, 0x00), amber_sh = Rgb(0x6B, 0x3D, 0x00);
+              const uint16_t white = Rgb(0xF2, 0xF6, 0xFF);
+              const uint16_t cyan = Rgb(0x5A, 0xE0, 0xFF);
+
+              Frame(cv, W, H, frame);
+              DrawCentered(cv, "DADU", W / 2, 8, 2, amber, amber_sh, true);
+              char s[24];
+              snprintf(s, sizeof(s), "D%d", sides);
+              DrawCentered(cv, s, W / 2, 28, 1, cyan);
+
+              int size = count == 1 ? 56 : (count == 2 ? 48 : 36);
+              int gap = 8;
+              int total = count * size + (count - 1) * gap;
+              int x0 = (W - total) / 2;
+              for (int i = 0; i < count; i++) {
+                  int bounce = 0;
+                  if (rolling) bounce = (int)(std::sin((t_ms + i * 130) / 70.0) * 8.0);
+                  int y = 56 + bounce;
+                  int x = x0 + i * (size + gap);
+                  if (sides == 6) {
+                      DrawDieFace(cv, x, y, size, vals[i]);
+                  } else {
+                      DrawNumberDie(cv, x, y, size, vals[i]);
+                  }
+              }
+              if (rolling) {
+                  if ((t_ms / 250) & 1) DrawCentered(cv, "MENGOCOK", W / 2, 130, 1, white);
+              } else if (count > 1) {
+                  int sum = 0;
+                  for (int i = 0; i < count; i++) sum += vals[i];
+                  snprintf(s, sizeof(s), "TOTAL %d", sum);
+                  DrawCentered(cv, s, W / 2, 124, 2, amber, amber_sh, true);
+              }
+          }
+
+          // ---------------------------------------------------------------- koin
+
+          // flips: jumlah setengah putaran; genap = sisi ANGKA berakhir di depan, ganjil = GAMBAR.
+          inline void RenderCoin(uint16_t* buf, int w, int h, int t_ms, int flips) {
+              Fill(buf, w, h, Rgb(0x1A, 0x10, 0x2E), Rgb(0x1E, 0x14, 0x36));
+              const int W = 128, H = 160;
+              Canvas cv(buf, w, h, (w - W) / 2, (h - H) / 2);
+              const uint16_t frame = Rgb(0x6A, 0x3A, 0x9A);
+              const uint16_t amber = Rgb(0xFF, 0xB0, 0x00), amber_sh = Rgb(0x6B, 0x3D, 0x00);
+              const uint16_t gold_d = Rgb(0xB8, 0x86, 0x10), gold = Rgb(0xF0, 0xC8, 0x30), gold_l = Rgb(0xFF, 0xE8, 0x80);
+              const uint16_t ink = Rgb(0x6B, 0x45, 0x00);
+
+              Frame(cv, W, H, frame);
+              DrawCentered(cv, "KOIN", W / 2, 8, 2, amber, amber_sh, true);
+
+              const int kDur = 1600;
+              double p = t_ms >= kDur ? 1.0 : (double)t_ms / kDur;
+              double ease = 1.0 - (1.0 - p) * (1.0 - p);
+              double theta = ease * flips * 3.14159265358979;
+              double factor = std::fabs(std::cos(theta));
+              int half = (int)(theta / 3.14159265358979 + 1e-6);
+              bool front = (half % 2) == 0;
+              if (p >= 1.0) {
+                  factor = 1.0;
+                  front = (flips % 2) == 0;
+              }
+              int lift = (int)(std::sin(p * 3.14159265358979) * 22.0);
+              int cx = 64, cy = 72 - lift, r = 28;
+
+              // bayangan di meja
+              Ellipse(cv, cx, 112, (int)(r * 0.8 * (1.0 - 0.3 * std::sin(p * 3.14159265358979))), 4, Rgb(0x10, 0x08, 0x20));
+
+              int rx = (int)(r * factor + 0.5);
+              if (rx < 2) rx = 2;
+              Ellipse(cv, cx, cy, rx, r, gold_d);
+              if (rx > 4) Ellipse(cv, cx, cy, rx - 3 > 0 ? rx - 3 : 1, r - 3, gold);
+              if (rx > 10) Ellipse(cv, cx - rx / 4, cy - r / 3, rx / 3, r / 5, gold_l);
+
+              if (factor > 0.45) {
+                  if (front) {
+                      DrawCentered(cv, "500", cx, cy - 7, 2, ink);
+                      DrawCentered(cv, "RUPIAH", cx, cy + 12, 1, ink);
+                  } else {
+                      // bunga melati sederhana
+                      for (int i = 0; i < 5; i++) {
+                          double a = i * 2.0 * 3.14159265358979 / 5.0 - 3.14159265358979 / 2.0;
+                          int px = cx + (int)(std::cos(a) * 10.0 * factor);
+                          int py = cy + (int)(std::sin(a) * 10.0);
+                          Circle(cv, px, py, 5, Rgb(0xFF, 0xF4, 0xC0), true);
+                          Circle(cv, px, py, 5, ink, false);
+                      }
+                      Circle(cv, cx, cy, 4, amber, true);
+                  }
+              }
+
+              if (p >= 1.0) {
+                  const char* s = front ? "ANGKA" : "GAMBAR";
+                  DrawCentered(cv, s, W / 2, 124, 3, amber, amber_sh, true);
+              }
+          }
+
+          // ---------------------------------------------------------------- jam pasir
+
+          inline void RenderHourglass(uint16_t* buf, int w, int h, int remaining_ms, int total_ms, const char* label,
+                                      bool finished, int t_ms) {
+              Fill(buf, w, h, Rgb(0x0B, 0x10, 0x26), Rgb(0x0E, 0x14, 0x30));
+              const int W = 128, H = 160;
+              Canvas cv(buf, w, h, (w - W) / 2, (h - H) / 2);
+              const uint16_t frame = Rgb(0x2E, 0x4A, 0x9A);
+              const uint16_t wood = Rgb(0xB5, 0x7A, 0x32), wood_d = Rgb(0x6E, 0x45, 0x18);
+              const uint16_t glass = Rgb(0x7A, 0xB8, 0xE8), glass_in = Rgb(0x14, 0x20, 0x48);
+              const uint16_t sand = Rgb(0xFF, 0xB0, 0x00), sand_d = Rgb(0xC8, 0x80, 0x00);
+              const uint16_t amber = Rgb(0xFF, 0xB0, 0x00), amber_sh = Rgb(0x6B, 0x3D, 0x00);
+              const uint16_t pink = Rgb(0xFF, 0x6E, 0xC7), pink_sh = Rgb(0x66, 0x1A, 0x4A);
+              const uint16_t red = Rgb(0xFF, 0x4A, 0x5A);
+              const uint16_t cyan = Rgb(0x5A, 0xE0, 0xFF);
+
+              Frame(cv, W, H, frame);
+              DrawCentered(cv, "JAM PASIR", W / 2, 6, 2, pink, pink_sh, true);
+              if (label != nullptr && label[0] != 0) DrawCentered(cv, label, W / 2, 22, 1, cyan);
+
+              if (total_ms <= 0) total_ms = 1;
+              double frac = (double)remaining_ms / (double)total_ms;
+              if (frac < 0) frac = 0;
+              if (frac > 1) frac = 1;
+              if (finished) frac = 0;
+
+              const int top = 34, bulb = 40, cx = 64;
+              int s_top = (int)(bulb * frac + 0.5);
+              int s_bot = (int)(bulb * (1.0 - frac) + 0.5);
+
+              for (int r = 0; r < bulb; r++) {
+                  double k = (double)r / (bulb - 1);
+                  int hw = (int)(22 - 19 * k + 0.5);  // bulb atas menyempit ke leher
+                  int y = top + r;
+                  cv.Rect(cx - hw, y, hw * 2 + 1, 1, glass_in);
+                  if (r >= bulb - s_top) cv.Rect(cx - hw + 2, y, hw * 2 - 3, 1, (r & 1) ? sand : sand_d);
+                  cv.Rect(cx - hw, y, 2, 1, glass);
+                  cv.Rect(cx + hw - 1, y, 2, 1, glass);
+              }
+              for (int r = 0; r < bulb; r++) {
+                  double k = (double)r / (bulb - 1);
+                  int hw = (int)(3 + 19 * k + 0.5);  // bulb bawah melebar
+                  int y = top + bulb + r;
+                  cv.Rect(cx - hw, y, hw * 2 + 1, 1, glass_in);
+                  if (r >= bulb - s_bot) cv.Rect(cx - hw + 2, y, hw * 2 - 3, 1, (r & 1) ? sand : sand_d);
+                  cv.Rect(cx - hw, y, 2, 1, glass);
+                  cv.Rect(cx + hw - 1, y, 2, 1, glass);
+              }
+              cv.Rect(cx - 28, top - 4, 56, 4, wood);
+              cv.Rect(cx - 28, top - 1, 56, 1, wood_d);
+              cv.Rect(cx - 28, top + 2 * bulb, 56, 4, wood);
+              cv.Rect(cx - 28, top + 2 * bulb + 3, 56, 1, wood_d);
+
+              // aliran pasir
+              if (!finished && s_top > 0 && s_bot < bulb) {
+                  int base = top + 2 * bulb - s_bot;
+                  for (int y = top + bulb - 6; y < base; y++)
+                      if (((y + t_ms / 60) & 3) != 3) cv.Rect(cx, y, 1, 1, sand);
+              }
+
+              if (finished) {
+                  if ((t_ms / 400) & 1) DrawCentered(cv, "HABIS", W / 2, 126, 3, red);
+              } else {
+                  int secs = (remaining_ms + 999) / 1000;
+                  char s[16];
+                  snprintf(s, sizeof(s), "%02d:%02d", (secs / 60) % 100, secs % 60);
+                  DrawCentered(cv, s, W / 2, 126, 3, amber, amber_sh, true);
+              }
+          }
+
+          }  // namespace fun
+          CPP6
+          cat > main/boards/bread-compact-wifi-lcd/hiburan.h <<'CPP7'
+          #pragma once
+
+          #include <cstdint>
+          #include <functional>
+          #include <mutex>
+
+          #include <lvgl.h>
+
+          #include "display/display.h"
+          #include "hiburan_core.h"
+
+          // Hiburan di layar: hangman, snake, dadu, koin, dan jam pasir.
+          // Dikendalikan lewat suara (alat MCP self.hangman.*, self.snake.*, self.fun.*)
+          // dan tombol saat game berjalan.
+          class Hiburan {
+          public:
+              enum class Tombol { kBicara, kNaik, kTurun, kTidur };
+
+              // keep_awake dipanggil tiap detik selama hiburan tampil (agar screen saver tidak muncul).
+              Hiburan(Display* display, std::function<void()> keep_awake);
+
+              // Dipanggil dari tombol. true = tombol sudah dipakai game (jangan diproses lagi).
+              bool OnButton(Tombol tombol);
+
+          private:
+              enum class Mode { kNone, kHangman, kSnake, kDice, kCoin, kHourglass };
+
+              static void TaskEntry(void* arg);
+              void Loop();
+              void RegisterTools();
+
+              // Semua fungsi *Locked: mutex_ sudah dipegang.
+              bool EnsureUi();
+              void RenderLocked();
+              void ShowLocked(Mode mode);
+              void HideLocked();
+              void TouchLocked();
+
+              Display* display_;
+              std::function<void()> keep_awake_;
+              std::mutex mutex_;
+              Mode mode_ = Mode::kNone;
+              fun::Rng rng_;
+
+              int64_t last_input_ms_ = 0;
+              int64_t last_keep_ms_ = 0;
+              int64_t last_render_ms_ = 0;
+              bool dirty_ = false;
+
+              // hangman
+              fun::Hangman hm_;
+              int64_t hm_finished_ms_ = 0;
+
+              // snake
+              fun::Snake sn_;
+              int64_t sn_next_step_ms_ = 0;
+              bool sn_paused_manual_ = false;
+              bool sn_paused_ext_ = false;
+
+              // dadu
+              int dice_vals_[3] = {1, 1, 1};
+              int dice_shown_[3] = {1, 1, 1};
+              int dice_count_ = 1;
+              int dice_sides_ = 6;
+              int64_t dice_start_ms_ = 0;
+              int64_t dice_shake_ms_ = 0;
+
+              // koin
+              int coin_flips_ = 6;
+              int64_t coin_start_ms_ = 0;
+
+              // jam pasir
+              int64_t hg_start_ms_ = 0;
+              int64_t hg_total_ms_ = 0;
+              char hg_label_[24] = "";
+              bool hg_finished_ = false;
+              int64_t hg_finish_ms_ = 0;
+              int64_t hg_last_bell_ms_ = 0;
+
+              // tampilan
+              lv_obj_t* img_ = nullptr;
+              lv_image_dsc_t dsc_ = {};
+              uint8_t* buf_ = nullptr;
+              int w_ = 0;
+              int h_ = 0;
+          };
+          CPP7
+          cat > main/boards/bread-compact-wifi-lcd/hiburan.cc <<'CPP8'
+          #include "hiburan.h"
+
+          #include "application.h"
+          #include "assets/lang_config.h"
+          #include "board.h"
+          #include "mcp_server.h"
+
+          #include <cJSON.h>
+          #include <esp_heap_caps.h>
+          #include <esp_log.h>
+          #include <esp_random.h>
+          #include <esp_timer.h>
+          #include <freertos/FreeRTOS.h>
+          #include <freertos/task.h>
+
+          #include <cstdio>
+          #include <cstring>
+          #include <string>
+          #include <utility>
+
+          #define TAG "Hiburan"
+
+          using fun::Hangman;
+
+          static int64_t NowMs() {
+              return esp_timer_get_time() / 1000;
+          }
+
+          static std::string Json(cJSON* obj) {
+              char* s = cJSON_PrintUnformatted(obj);
+              std::string out = s ? s : "{}";
+              if (s) {
+                  cJSON_free(s);
+              }
+              cJSON_Delete(obj);
+              return out;
+          }
+
+          static std::string Fail(const char* message) {
+              cJSON* o = cJSON_CreateObject();
+              cJSON_AddBoolToObject(o, "success", false);
+              cJSON_AddStringToObject(o, "error", message);
+              return Json(o);
+          }
+
+          // Keadaan hangman untuk dilaporkan ke asisten. Kata asli hanya dibuka setelah permainan selesai.
+          static std::string HangmanJson(const Hangman& hm, const char* result, int count) {
+              char masked[48];
+              hm.Masked(masked, sizeof(masked));
+              cJSON* o = cJSON_CreateObject();
+              cJSON_AddBoolToObject(o, "success", true);
+              if (result != nullptr) {
+                  cJSON_AddStringToObject(o, "result", result);
+                  cJSON_AddNumberToObject(o, "occurrences", count);
+              }
+              cJSON_AddStringToObject(o, "category", hm.CategoryName());
+              cJSON_AddNumberToObject(o, "word_length", hm.Length());
+              cJSON_AddStringToObject(o, "masked_word", masked);
+              cJSON_AddNumberToObject(o, "lives_left", Hangman::kMaxWrong - hm.wrong);
+              cJSON_AddStringToObject(o, "wrong_letters", hm.wrong_letters);
+              const char* st = hm.status == Hangman::kWon ? "won" : (hm.status == Hangman::kLost ? "lost" : "playing");
+              cJSON_AddStringToObject(o, "status", st);
+              if (hm.Finished()) {
+                  cJSON_AddStringToObject(o, "word", hm.word);
+              }
+              return Json(o);
+          }
+
+          Hiburan::Hiburan(Display* display, std::function<void()> keep_awake)
+              : display_(display), keep_awake_(std::move(keep_awake)) {
+              rng_.Seed(esp_random());
+              RegisterTools();
+              xTaskCreate(&Hiburan::TaskEntry, "hiburan", 8192, this, 2, nullptr);
+          }
+
+          void Hiburan::TaskEntry(void* arg) {
+              static_cast<Hiburan*>(arg)->Loop();
+              vTaskDelete(nullptr);
+          }
+
+          // ------------------------------------------------------------------ tampilan
+
+          bool Hiburan::EnsureUi() {
+              if (img_ != nullptr) {
+                  return true;
+              }
+              lv_display_t* disp = lv_display_get_default();
+              if (disp == nullptr) {
+                  return false;
+              }
+              w_ = lv_display_get_horizontal_resolution(disp);
+              h_ = lv_display_get_vertical_resolution(disp);
+              size_t bytes = (size_t)w_ * h_ * 2;
+              buf_ = (uint8_t*)heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+              if (buf_ == nullptr) {
+                  buf_ = (uint8_t*)heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_8BIT);
+              }
+              if (buf_ == nullptr) {
+                  ESP_LOGE(TAG, "Memori untuk layar hiburan tidak cukup");
+                  return false;
+              }
+              memset(buf_, 0, bytes);
+
+              memset(&dsc_, 0, sizeof(dsc_));
+              dsc_.header.magic = LV_IMAGE_HEADER_MAGIC;
+              dsc_.header.cf = LV_COLOR_FORMAT_RGB565;
+              dsc_.header.w = w_;
+              dsc_.header.h = h_;
+              dsc_.header.stride = w_ * 2;
+              dsc_.data_size = bytes;
+              dsc_.data = buf_;
+
+              img_ = lv_image_create(lv_layer_top());
+              lv_image_set_src(img_, &dsc_);
+              lv_obj_set_pos(img_, 0, 0);
+              lv_obj_add_flag(img_, LV_OBJ_FLAG_HIDDEN);
+              return true;
+          }
+
+          // display_ harus sudah terkunci
+          void Hiburan::RenderLocked() {
+              if (img_ == nullptr || buf_ == nullptr) {
+                  return;
+              }
+              uint16_t* px = reinterpret_cast<uint16_t*>(buf_);
+              int64_t now = NowMs();
+              int phase = (int)((now / 500) & 1);
+              switch (mode_) {
+                  case Mode::kHangman:
+                      fun::RenderHangman(px, w_, h_, hm_, phase);
+                      break;
+                  case Mode::kSnake:
+                      fun::RenderSnake(px, w_, h_, sn_, sn_paused_manual_ || sn_paused_ext_, phase);
+                      break;
+                  case Mode::kDice: {
+                      int t = (int)(now - dice_start_ms_);
+                      bool rolling = t < 1200;
+                      fun::RenderDice(px, w_, h_, rolling ? dice_shown_ : dice_vals_, dice_count_, dice_sides_, rolling, t);
+                      break;
+                  }
+                  case Mode::kCoin:
+                      fun::RenderCoin(px, w_, h_, (int)(now - coin_start_ms_), coin_flips_);
+                      break;
+                  case Mode::kHourglass: {
+                      int64_t left = hg_total_ms_ - (now - hg_start_ms_);
+                      if (left < 0) {
+                          left = 0;
+                      }
+                      fun::RenderHourglass(px, w_, h_, (int)left, (int)hg_total_ms_, hg_label_, hg_finished_, (int)(now % 100000));
+                      break;
+                  }
+                  default:
+                      return;
+              }
+              lv_obj_invalidate(img_);
+              last_render_ms_ = now;
+              dirty_ = false;
+          }
+
+          void Hiburan::TouchLocked() {
+              last_input_ms_ = NowMs();
+          }
+
+          void Hiburan::ShowLocked(Mode mode) {
+              mode_ = mode;
+              last_input_ms_ = NowMs();
+              DisplayLockGuard lock(display_);
+              if (!lock || !EnsureUi()) {
+                  mode_ = Mode::kNone;
+                  return;
+              }
+              RenderLocked();
+              lv_obj_remove_flag(img_, LV_OBJ_FLAG_HIDDEN);
+              lv_obj_move_foreground(img_);
+          }
+
+          void Hiburan::HideLocked() {
+              mode_ = Mode::kNone;
+              DisplayLockGuard lock(display_);
+              if (img_ != nullptr) {
+                  lv_obj_add_flag(img_, LV_OBJ_FLAG_HIDDEN);
+              }
+          }
+
+          // ------------------------------------------------------------------ tombol
+
+          bool Hiburan::OnButton(Tombol tombol) {
+              std::lock_guard<std::mutex> lock(mutex_);
+              if (mode_ == Mode::kNone) {
+                  return false;
+              }
+              TouchLocked();
+
+              if (tombol == Tombol::kTidur) {  // tombol tidur menutup hiburan lebih dulu
+                  HideLocked();
+                  return true;
+              }
+              switch (mode_) {
+                  case Mode::kSnake:
+                      if (tombol == Tombol::kNaik) {
+                          sn_.Turn(-1);
+                      } else if (tombol == Tombol::kTurun) {
+                          sn_.Turn(1);
+                      } else if (sn_.over) {
+                          sn_.Reset(rng_);
+                          sn_paused_manual_ = false;
+                          sn_next_step_ms_ = NowMs() + 400;
+                      } else {
+                          sn_paused_manual_ = !sn_paused_manual_;
+                      }
+                      dirty_ = true;
+                      return true;
+                  case Mode::kDice:
+                  case Mode::kCoin:
+                      HideLocked();
+                      return false;
+                  case Mode::kHourglass:
+                      if (hg_finished_) {
+                          HideLocked();
+                      }
+                      return false;
+                  default:
+                      return false;
+              }
+          }
+
+          // ------------------------------------------------------------------ loop
+
+          void Hiburan::Loop() {
+              while (true) {
+                  vTaskDelay(pdMS_TO_TICKS(40));
+                  bool keep = false;
+                  bool bell = false;
+                  bool kosong = false;
+                  bool idle = Application::GetInstance().GetDeviceState() == kDeviceStateIdle;
+                  {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      if (mode_ == Mode::kNone) {
+                          kosong = true;
+                      }
+                  }
+                  if (kosong) {
+                      vTaskDelay(pdMS_TO_TICKS(160));
+                      continue;
+                  }
+                  {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      if (mode_ == Mode::kNone) {
+                          continue;
+                      }
+                      int64_t now = NowMs();
+                      if (now - last_keep_ms_ >= 1000) {
+                          last_keep_ms_ = now;
+                          keep = true;
+                      }
+
+                      bool tidak_aktif = (mode_ == Mode::kHangman || mode_ == Mode::kSnake) && now - last_input_ms_ > 10 * 60 * 1000;
+                      if (tidak_aktif) {
+                          HideLocked();
+                      } else {
+                          int64_t period = 500;  // kedip pelan
+                          switch (mode_) {
+                              case Mode::kHangman:
+                                  if (hm_.Finished()) {
+                                      if (hm_finished_ms_ == 0) {
+                                          hm_finished_ms_ = now;
+                                      } else if (now - hm_finished_ms_ > 20000) {
+                                          HideLocked();
+                                      }
+                                  }
+                                  break;
+                              case Mode::kSnake:
+                                  sn_paused_ext_ = !idle;
+                                  if (!sn_.over && !sn_paused_manual_ && !sn_paused_ext_ && now >= sn_next_step_ms_) {
+                                      sn_.Step(rng_);
+                                      sn_next_step_ms_ = now + sn_.IntervalMs();
+                                      dirty_ = true;
+                                  }
+                                  break;
+                              case Mode::kDice: {
+                                  int64_t t = now - dice_start_ms_;
+                                  if (t < 1200) {
+                                      period = 40;
+                                      if (now - dice_shake_ms_ >= 90) {
+                                          dice_shake_ms_ = now;
+                                          for (int i = 0; i < 3; i++) {
+                                              dice_shown_[i] = 1 + rng_.Range(dice_sides_);
+                                          }
+                                      }
+                                  } else if (t > 9000) {
+                                      HideLocked();
+                                  }
+                                  break;
+                              }
+                              case Mode::kCoin: {
+                                  int64_t t = now - coin_start_ms_;
+                                  period = t < 1700 ? 40 : 500;
+                                  if (t > 8000) {
+                                      HideLocked();
+                                  }
+                                  break;
+                              }
+                              case Mode::kHourglass: {
+                                  period = 120;
+                                  if (!hg_finished_ && now - hg_start_ms_ >= hg_total_ms_) {
+                                      hg_finished_ = true;
+                                      hg_finish_ms_ = now;
+                                      hg_last_bell_ms_ = 0;
+                                  }
+                                  if (hg_finished_) {
+                                      if (now - hg_finish_ms_ > 30000) {
+                                          HideLocked();
+                                      } else if (now - hg_last_bell_ms_ >= 3000) {
+                                          hg_last_bell_ms_ = now;
+                                          bell = true;
+                                      }
+                                  }
+                                  break;
+                              }
+                              default:
+                                  break;
+                          }
+                          if (mode_ != Mode::kNone && (dirty_ || now - last_render_ms_ >= period)) {
+                              DisplayLockGuard dl(display_);
+                              if (dl) {
+                                  RenderLocked();
+                              }
+                          }
+                      }
+                  }
+                  if (bell) {
+                      Application::GetInstance().PlaySound(Lang::Sounds::OGG_BELL);
+                  }
+                  if (keep && keep_awake_) {
+                      keep_awake_();
+                  }
+              }
+          }
+
+          // ------------------------------------------------------------------ alat MCP
+
+          void Hiburan::RegisterTools() {
+              auto& mcp = McpServer::GetInstance();
+
+              mcp.AddTool("self.hangman.start",
+                  "Start a game of hangman (tebak kata) shown on the device screen with a gallows drawing. "
+                  "Use when the person asks to play hangman. 'category' may be hewan, buah, kota, benda or makanan (leave empty for random). "
+                  "The result gives the masked word and lives left. Tell the person the category and how many letters, "
+                  "then ask them to say ONE letter at a time. NEVER reveal the secret word before the game ends.",
+                  PropertyList({
+                      Property("category", kPropertyTypeString, std::string("")),
+                  }),
+                  [this](const PropertyList& p) -> ReturnValue {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      int cat = Hangman::CategoryFromText(p["category"].value<std::string>().c_str());
+                      hm_.Start(cat, rng_);
+                      hm_finished_ms_ = 0;
+                      ShowLocked(Mode::kHangman);
+                      return HangmanJson(hm_, nullptr, 0);
+                  });
+
+              mcp.AddTool("self.hangman.guess",
+                  "Guess one letter in the running hangman game. Letters spoken in Indonesian ('be' = B, 'ce' = C, 'de' = D, 'ef' = F, "
+                  "'ge' = G, 'ha' = H, 'ka' = K, 'el' = L, 'em' = M, 'en' = N, 'pe' = P, 'ki' = Q, 'er' = R, 'es' = S, 'te' = T, "
+                  "'ve' = V, 'we' = W, 'eks' = X, 'ye' = Y, 'zet' = Z) must be converted to a single capital letter A-Z. "
+                  "Report the result briefly: hit or miss, how many times the letter appears, the masked word and the lives left. "
+                  "When status is won or lost, congratulate or console and say the word.",
+                  PropertyList({
+                      Property("letter", kPropertyTypeString),
+                  }),
+                  [this](const PropertyList& p) -> ReturnValue {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      if (hm_.status == Hangman::kIdle || mode_ != Mode::kHangman) {
+                          return Fail("Belum ada permainan hangman yang berjalan. Mulai dulu dengan self.hangman.start.");
+                      }
+                      if (hm_.Finished()) {
+                          return Fail("Permainan sudah selesai. Mulai lagi dengan self.hangman.start.");
+                      }
+                      std::string s = p["letter"].value<std::string>();
+                      char c = 0;
+                      for (char ch : s) {
+                          if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
+                              c = ch;
+                              break;
+                          }
+                      }
+                      int count = 0;
+                      auto r = hm_.Guess(c, &count);
+                      TouchLocked();
+                      dirty_ = true;
+                      const char* res = r == Hangman::kHit ? "hit" : (r == Hangman::kMiss ? "miss" : (r == Hangman::kRepeat ? "already_guessed" : "invalid"));
+                      return HangmanJson(hm_, res, count);
+                  });
+
+              mcp.AddTool("self.hangman.guess_word",
+                  "Guess the whole secret word in the running hangman game. A wrong guess costs one life. "
+                  "Use only when the person says they know the whole word.",
+                  PropertyList({
+                      Property("word", kPropertyTypeString),
+                  }),
+                  [this](const PropertyList& p) -> ReturnValue {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      if (hm_.status != Hangman::kPlaying || mode_ != Mode::kHangman) {
+                          return Fail("Tidak ada permainan hangman yang sedang berjalan.");
+                      }
+                      auto r = hm_.GuessWord(p["word"].value<std::string>().c_str());
+                      TouchLocked();
+                      dirty_ = true;
+                      return HangmanJson(hm_, r == Hangman::kHit ? "hit" : (r == Hangman::kMiss ? "miss" : "invalid"), 0);
+                  });
+
+              mcp.AddTool("self.snake.start",
+                  "Start the Snake game on the device screen. The person plays with the buttons: volume-up turns left, "
+                  "volume-down turns right, talk button pauses or restarts. The sleep button exits. "
+                  "Tell the person these controls in one short sentence.",
+                  PropertyList(),
+                  [this](const PropertyList&) -> ReturnValue {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      sn_.Reset(rng_);
+                      sn_paused_manual_ = false;
+                      sn_paused_ext_ = false;
+                      sn_next_step_ms_ = NowMs() + 800;
+                      ShowLocked(Mode::kSnake);
+                      cJSON* o = cJSON_CreateObject();
+                      cJSON_AddBoolToObject(o, "success", true);
+                      cJSON_AddStringToObject(o, "controls", "volume naik = belok kiri, volume turun = belok kanan, tombol bicara = jeda atau ulang, tombol tidur = keluar");
+                      return Json(o);
+                  });
+
+              mcp.AddTool("self.fun.roll_dice",
+                  "Roll one to three dice and show the animation on the screen. Default is a normal six-sided die. "
+                  "Use for 'lempar dadu', 'kocok dadu', or dice with other sides such as d20. The result lists each value; "
+                  "read them out and give the total when there is more than one die.",
+                  PropertyList({
+                      Property("sides", kPropertyTypeInteger, 6, 2, 100),
+                      Property("count", kPropertyTypeInteger, 1, 1, 3),
+                  }),
+                  [this](const PropertyList& p) -> ReturnValue {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      dice_sides_ = p["sides"].value<int>();
+                      dice_count_ = p["count"].value<int>();
+                      if (dice_sides_ < 2) dice_sides_ = 2;
+                      if (dice_sides_ > 100) dice_sides_ = 100;
+                      if (dice_count_ < 1) dice_count_ = 1;
+                      if (dice_count_ > 3) dice_count_ = 3;
+                      cJSON* o = cJSON_CreateObject();
+                      cJSON* arr = cJSON_AddArrayToObject(o, "values");
+                      int total = 0;
+                      for (int i = 0; i < 3; i++) {
+                          dice_vals_[i] = 1 + rng_.Range(dice_sides_);
+                          dice_shown_[i] = dice_vals_[i];
+                          if (i < dice_count_) {
+                              total += dice_vals_[i];
+                              cJSON_AddItemToArray(arr, cJSON_CreateNumber(dice_vals_[i]));
+                          }
+                      }
+                      dice_start_ms_ = NowMs();
+                      dice_shake_ms_ = 0;
+                      ShowLocked(Mode::kDice);
+                      cJSON_AddBoolToObject(o, "success", true);
+                      cJSON_AddNumberToObject(o, "sides", dice_sides_);
+                      cJSON_AddNumberToObject(o, "total", total);
+                      return Json(o);
+                  });
+
+              mcp.AddTool("self.fun.flip_coin",
+                  "Flip a coin and show the animation on the screen. The result is ANGKA or GAMBAR "
+                  "(the two sides of an Indonesian coin, like heads or tails). Use for 'lempar koin' or 'undi'.",
+                  PropertyList(),
+                  [this](const PropertyList&) -> ReturnValue {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      bool angka = rng_.Range(2) == 0;
+                      coin_flips_ = 6 + (angka ? 0 : 1) + 2 * rng_.Range(2);
+                      coin_start_ms_ = NowMs();
+                      ShowLocked(Mode::kCoin);
+                      cJSON* o = cJSON_CreateObject();
+                      cJSON_AddBoolToObject(o, "success", true);
+                      cJSON_AddStringToObject(o, "result", angka ? "ANGKA" : "GAMBAR");
+                      return Json(o);
+                  });
+
+              mcp.AddTool("self.fun.hourglass",
+                  "Start an hourglass countdown shown on the screen: falling sand and a timer, with a bell when time is up. "
+                  "Use for 'jam pasir' or a visible countdown timer (for example cooking). Give minutes and/or seconds "
+                  "(at most 60 minutes). 'label' is an optional short plain-Indonesian name shown above the glass. "
+                  "For a reminder that must survive power-off, use self.alarm.set_in instead.",
+                  PropertyList({
+                      Property("minutes", kPropertyTypeInteger, 0, 0, 60),
+                      Property("seconds", kPropertyTypeInteger, 0, 0, 59),
+                      Property("label", kPropertyTypeString, std::string("")),
+                  }),
+                  [this](const PropertyList& p) -> ReturnValue {
+                      int total = p["minutes"].value<int>() * 60 + p["seconds"].value<int>();
+                      if (total <= 0) {
+                          return Fail("Waktunya harus lebih dari nol.");
+                      }
+                      if (total > 3600) {
+                          total = 3600;
+                      }
+                      std::string label = p["label"].value<std::string>();
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      char clean[24];
+                      saver::Sanitize(label.c_str(), clean, sizeof(clean));
+                      strncpy(hg_label_, clean, sizeof(hg_label_) - 1);
+                      hg_label_[20] = 0;  // maksimal 20 huruf agar muat di layar
+                      hg_total_ms_ = (int64_t)total * 1000;
+                      hg_start_ms_ = NowMs();
+                      hg_finished_ = false;
+                      ShowLocked(Mode::kHourglass);
+                      cJSON* o = cJSON_CreateObject();
+                      cJSON_AddBoolToObject(o, "success", true);
+                      cJSON_AddNumberToObject(o, "seconds", total);
+                      return Json(o);
+                  });
+
+              mcp.AddTool("self.fun.close",
+                  "Close the game or entertainment screen that is currently shown (hangman, snake, dice, coin or hourglass) "
+                  "and go back to the normal screen. Use for 'keluar', 'tutup game' or 'sudah selesai main'.",
+                  PropertyList(),
+                  [this](const PropertyList&) -> ReturnValue {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      bool was = mode_ != Mode::kNone;
+                      if (was) {
+                          HideLocked();
+                      }
+                      cJSON* o = cJSON_CreateObject();
+                      cJSON_AddBoolToObject(o, "success", true);
+                      cJSON_AddBoolToObject(o, "was_open", was);
+                      return Json(o);
+                  });
+          }
+          CPP8
+          cat > /tmp/bell.b64 <<'B64END'
+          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
+          B64END
+          base64 -d /tmp/bell.b64 > main/assets/common/bell.ogg
+          ls -l main/assets/common/bell.ogg
+          python3 - <<'PYEND'
+          import json, re
+
+          D = "main/boards/bread-compact-wifi-lcd/"
+
+
+          def baca(f):
+              return open(f).read()
+
+
+          def tulis(f, s):
+              open(f, "w").write(s)
+
+
+          def ganti(s, lama, baru, nama=""):
+              assert s.count(lama) == 1, "GAGAL (ditemukan %d kali): %s" % (s.count(lama), nama or lama)
+              return s.replace(lama, baru, 1)
+
+
+          # ---------- config.h ----------
+          h = baca(D + "config.h")
+          h = re.sub(r"(#define VOLUME_UP_BUTTON_GPIO\s+)\S+", r"\g<1>GPIO_NUM_10", h)
+          h = re.sub(r"(#define VOLUME_DOWN_BUTTON_GPIO\s+)\S+", r"\g<1>GPIO_NUM_11", h)
+          h = ganti(h, "#define VOLUME_DOWN_BUTTON_GPIO GPIO_NUM_11\n",
+                    "#define VOLUME_DOWN_BUTTON_GPIO GPIO_NUM_11\n"
+                    "#define TALK_BUTTON_GPIO        GPIO_NUM_12\n"
+                    "#define SLEEP_BUTTON_GPIO       GPIO_NUM_13\n"
+                    "#define BATTERY_ADC_CHANNEL     ADC_CHANNEL_0   // GPIO 1\n", "config.h tombol")
+          tulis(D + "config.h", h)
+
+          # ---------- compact_wifi_board_lcd.cc ----------
+          c = baca(D + "compact_wifi_board_lcd.cc")
+
+          c = ganti(c, '#include "config.h"\n',
+                    '#include "config.h"\n'
+                    '#include "assets/lang_config.h"\n'
+                    '#include "adc_battery_monitor.h"\n'
+                    '#include "screensaver.h"\n'
+                    '#include "alarm_manager.h"\n'
+                    '#include "hiburan.h"\n'
+                    '#include "settings.h"\n'
+                    '\n'
+                    '#include <freertos/FreeRTOS.h>\n'
+                    '#include <freertos/task.h>\n'
+                    '#include <driver/gpio.h>\n'
+                    '#include <driver/rtc_io.h>\n'
+                    '#include <esp_sleep.h>\n'
+                    '#include <ctime>\n', "include")
+
+          c = ganti(c, "class CompactWifiBoardLCD : public WifiBoard {",
+                    """// Melepas penahan pin setelah bangun dari deep sleep.
+          // Dibuat sebagai anggota pertama, jadi berjalan sebelum tombol dan layar dibuat.
+          struct WakeCleanup {
+              WakeCleanup() {
+                  gpio_deep_sleep_hold_dis();
+                  gpio_hold_dis(DISPLAY_BACKLIGHT_PIN);
+                  rtc_gpio_deinit(SLEEP_BUTTON_GPIO);
+              }
+          };
+
+          class CompactWifiBoardLCD : public WifiBoard {""", "struct")
+
+          c = ganti(c, "Button boot_button_;",
+                    "WakeCleanup wake_cleanup_;\n"
+                    "    Button boot_button_;\n"
+                    "    Button talk_button_;\n"
+                    "    Button up_button_;\n"
+                    "    Button down_button_;\n"
+                    "    Button sleep_button_;\n"
+                    "    Screensaver* screensaver_ = nullptr;\n"
+                    "    AlarmManager* alarm_ = nullptr;\n"
+                    "    Hiburan* hiburan_ = nullptr;", "anggota")
+
+          c = ganti(c, "boot_button_(BOOT_BUTTON_GPIO) {",
+                    "boot_button_(BOOT_BUTTON_GPIO),\n"
+                    "        talk_button_(TALK_BUTTON_GPIO),\n"
+                    "        up_button_(VOLUME_UP_BUTTON_GPIO),\n"
+                    "        down_button_(VOLUME_DOWN_BUTTON_GPIO),\n"
+                    "        sleep_button_(SLEEP_BUTTON_GPIO) {", "konstruktor")
+
+          METODE = """bool Game(Hiburan::Tombol tombol) {
+                  return hiburan_ != nullptr && hiburan_->OnButton(tombol);
+              }
+
+              void Activity() {
+                  if (screensaver_ != nullptr) {
+                      screensaver_->NotifyActivity();
+                  }
+                  if (alarm_ != nullptr) {
+                      alarm_->Dismiss();
+                  }
+              }
+
+              void UbahVolume(int langkah) {
+                  Activity();
+                  auto codec = GetAudioCodec();
+                  int v = codec->output_volume() + langkah;
+                  v = v > 100 ? 100 : (v < 0 ? 0 : v);
+                  codec->SetOutputVolume(v);
+                  GetDisplay()->ShowNotification(Lang::Strings::VOLUME + std::to_string(v));
+              }
+
+              void UbahKecerahan(int langkah) {
+                  Activity();
+                  auto backlight = GetBacklight();
+                  if (backlight == nullptr) {
+                      return;
+                  }
+                  int sekarang = 75;
+                  {
+                      Settings settings("display");
+                      sekarang = settings.GetInt("brightness", 75);
+                  }
+                  int baru = sekarang + langkah;
+                  baru = baru > 100 ? 100 : (baru < 10 ? 10 : baru);
+                  backlight->SetBrightness(baru, true);
+                  GetDisplay()->ShowNotification("Kecerahan " + std::to_string(baru) + "%");
+              }
+
+              void MasukDeepSleep() {
+                  ESP_LOGI(TAG, "Masuk deep sleep");
+                  auto backlight = GetBacklight();
+                  if (backlight != nullptr) {
+                      backlight->SetBrightness(0);
+                  }
+                  vTaskDelay(pdMS_TO_TICKS(1500));
+                  // Matikan lampu belakang layar dan tahan selama tidur.
+                  gpio_reset_pin(DISPLAY_BACKLIGHT_PIN);
+                  gpio_set_direction(DISPLAY_BACKLIGHT_PIN, GPIO_MODE_OUTPUT);
+                  gpio_set_level(DISPLAY_BACKLIGHT_PIN, DISPLAY_BACKLIGHT_OUTPUT_INVERT ? 1 : 0);
+                  gpio_hold_en(DISPLAY_BACKLIGHT_PIN);
+                  gpio_deep_sleep_hold_en();
+                  // Tombol tidur (aktif LOW) membangunkan lewat pull-up internal.
+                  rtc_gpio_init(SLEEP_BUTTON_GPIO);
+                  rtc_gpio_set_direction(SLEEP_BUTTON_GPIO, RTC_GPIO_MODE_INPUT_ONLY);
+                  rtc_gpio_pulldown_dis(SLEEP_BUTTON_GPIO);
+                  rtc_gpio_pullup_en(SLEEP_BUTTON_GPIO);
+                  esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
+                  esp_sleep_enable_ext1_wakeup_io(1ULL << SLEEP_BUTTON_GPIO, ESP_EXT1_WAKEUP_ANY_LOW);
+                  // Bangun otomatis untuk alarm terdekat (30 detik lebih awal agar Wi-Fi siap).
+                  if (alarm_ != nullptr) {
+                      int64_t berikut = alarm_->NextAlarmEpoch();
+                      int64_t sekarang = (int64_t)time(nullptr);
+                      if (sekarang > 1735689600 && berikut > sekarang) {   // jam valid (setelah 1 Jan 2025)
+                          int64_t detik = berikut - sekarang;
+                          detik = detik > 30 ? detik - 30 : detik;
+                          esp_sleep_enable_timer_wakeup((uint64_t)detik * 1000000ULL);
+                      }
+                  }
+                  esp_deep_sleep_start();
+              }
+
+              void InitializeButtons() {
+                  talk_button_.OnClick([this]() {
+                      if (Game(Hiburan::Tombol::kBicara)) {
+                          Activity();
+                          return;
+                      }
+                      Activity();
+                      Application::GetInstance().ToggleChatState();
+                  });
+                  up_button_.OnClick([this]() {
+                      if (!Game(Hiburan::Tombol::kNaik)) UbahVolume(10);
+                  });
+                  down_button_.OnClick([this]() {
+                      if (!Game(Hiburan::Tombol::kTurun)) UbahVolume(-10);
+                  });
+                  up_button_.OnLongPress([this]() {
+                      if (!Game(Hiburan::Tombol::kNaik)) UbahKecerahan(20);
+                  });
+                  down_button_.OnLongPress([this]() {
+                      if (!Game(Hiburan::Tombol::kTurun)) UbahKecerahan(-20);
+                  });
+                  sleep_button_.OnClick([this]() {
+                      if (!Game(Hiburan::Tombol::kTidur)) MasukDeepSleep();
+                  });
+          """
+          c = ganti(c, "void InitializeButtons() {\n", METODE, "InitializeButtons")
+          c = ganti(c, "boot_button_.OnClick([this]() {\n",
+                    "boot_button_.OnClick([this]() {\n            Activity();\n", "boot click")
+
+          c = ganti(c, "        InitializeTools();\n",
+                    "        InitializeTools();\n        screensaver_ = new Screensaver(display_);\n        alarm_ = new AlarmManager(display_);\n"
+                    "        hiburan_ = new Hiburan(display_, [this]() {\n"
+                    "            if (screensaver_ != nullptr) {\n"
+                    "                screensaver_->NotifyActivity();\n"
+                    "            }\n"
+                    "        });\n", "screensaver")
+
+          c = ganti(c, "virtual Led* GetLed() override {",
+                    """virtual bool GetBatteryLevel(int& level, bool& charging, bool& discharging) override {
+                  static AdcBatteryMonitor baterai(ADC_UNIT_1, BATTERY_ADC_CHANNEL, 100000, 100000);
+                  charging = baterai.IsCharging();
+                  discharging = baterai.IsDischarging();
+                  level = baterai.GetBatteryLevel();
+                  return true;
+              }
+
+              virtual Led* GetLed() override {""", "baterai")
+          tulis(D + "compact_wifi_board_lcd.cc", c)
+
+          # ---------- config.json ----------
+          cfg = json.load(open(D + "config.json"))
+          cfg["type"] = "tiara-lcd"
+          cfg["builds"] = [{"name": "tiara-lcd", "sdkconfig_append": ["CONFIG_LCD_ST7735_128X160=y"]}]
+          json.dump(cfg, open(D + "config.json", "w"), indent=4)
+
+          # ---------- angka persen baterai di bilah status ----------
+          f = "main/display/lvgl_display/lvgl_display.cc"
+          s = baca(f)
+          lama = "if (board.GetBatteryLevel(battery_level, charging, discharging)) {"
+          baru = lama + """
+                  {
+                      DisplayLockGuard lock(this);
+                      static lv_obj_t* persen = nullptr;
+                      if (persen == nullptr && battery_label_ != nullptr && status_label_ != nullptr) {
+                          persen = lv_label_create(lv_obj_get_parent(battery_label_));
+                          lv_obj_set_style_text_font(persen, lv_obj_get_style_text_font(status_label_, LV_PART_MAIN), LV_PART_MAIN);
+                          lv_obj_set_style_text_color(persen, lv_obj_get_style_text_color(status_label_, LV_PART_MAIN), LV_PART_MAIN);
+                      }
+                      if (persen != nullptr) {
+                          lv_label_set_text_fmt(persen, "%d%%", battery_level);
+                          // Sempitkan teks tengah (jam/status) agar tidak menimpa ikon kiri dan kanan
+                          lv_obj_t* kanan = lv_obj_get_parent(battery_label_);
+                          lv_obj_update_layout(kanan);
+                          int rw = lv_obj_get_width(kanan) + 4;
+                          int lw = (network_label_ != nullptr) ? lv_obj_get_width(network_label_) + 4 : 0;
+                          int sisa = (int)LV_HOR_RES - rw - lw - 4;
+                          if (sisa >= 30) {
+                              int geser = (lw - rw) / 2;
+                              if (status_label_ != nullptr) {
+                                  lv_obj_set_width(status_label_, sisa);
+                                  lv_obj_align(status_label_, LV_ALIGN_CENTER, geser, 0);
+                              }
+                              if (notification_label_ != nullptr) {
+                                  lv_obj_set_width(notification_label_, sisa);
+                                  lv_obj_align(notification_label_, LV_ALIGN_CENTER, geser, 0);
+                              }
+                          }
+                      }
+                  }"""
+          s = ganti(s, lama, baru, "persen")
+          tulis(f, s)
+          print("BERHASIL")
+          PYEND
+      - name: Build
+        shell: bash
+        run: |
+          source "$IDF_PATH/export.sh"
+          python scripts/build.py bread-compact-wifi-lcd --name tiara-lcd --language id-ID --wake-word wn9_sophia_tts
+      - name: Daftar file hasil build
+        shell: bash
+        run: |
+          ls -la build/*.bin
+      - uses: actions/upload-artifact@v7
+        with:
+          name: firmware-tiara
+          path: build/merged-binary.bin
+          if-no-files-found: error
+      - name: Simpan juga di Releases (unduh langsung dari HP)
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: tiara-${{ github.run_number }}
+          name: Firmware Tiara ${{ github.run_number }}
+          files: build/merged-binary.bin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

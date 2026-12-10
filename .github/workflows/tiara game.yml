@@ -35,6 +35,13 @@ jobs:
               int temp = 0;
               int code = 0;                      // kode cuaca WMO
               bool is_day = true;
+              // Detail cuaca (halaman kedua, ala kartu cuaca)
+              bool has_detail = false;
+              int page = 0;                      // 0 = jam besar, 1 = detail cuaca
+              int feels = 0, humidity = 0, wind = 0;
+              struct Hour { int temp, pop, code, hh; bool is_day; };
+              int n_hours = 0;
+              Hour hours[5];                     // hours[0] = sekarang
           };
 
           inline uint16_t Rgb(uint8_t r, uint8_t g, uint8_t b) {
@@ -276,6 +283,86 @@ jobs:
               }
           }
 
+
+          inline const char* DescribeLong(int code) {
+              switch (code) {
+                  case 0: return "CERAH";
+                  case 1: return "CERAH BERAWAN";
+                  case 2: return "BERAWAN SEBAGIAN";
+                  case 3: return "MENDUNG";
+                  case 45: case 48: return "BERKABUT";
+                  case 51: case 53: case 55: return "GERIMIS";
+                  case 56: case 57: return "GERIMIS DINGIN";
+                  case 61: return "HUJAN RINGAN";
+                  case 63: return "HUJAN";
+                  case 65: case 66: case 67: return "HUJAN LEBAT";
+                  case 80: case 81: return "HUJAN SESAAT";
+                  case 82: return "HUJAN DERAS";
+                  case 95: return "HUJAN PETIR";
+                  case 96: case 99: return "BADAI PETIR";
+                  default: return code >= 71 && code <= 77 ? "BERSALJU" : "MENDUNG";
+              }
+          }
+
+          // Halaman detail cuaca: suhu sekarang, kondisi, terasa seperti, lalu tabel per jam
+          // (suhu, peluang hujan, ikon, jam) seperti kartu cuaca di HP.
+          inline void RenderDetail(Canvas& cv, int W, int H, const State& st) {
+              const int cx = W / 2;
+              const int phase = st.sec & 1;
+              const uint16_t frame = Rgb(0x2E, 0x4A, 0x9A);
+              const uint16_t pink = Rgb(0xFF, 0x6E, 0xC7), pink_sh = Rgb(0x66, 0x1F, 0x4D);
+              const uint16_t cyan = Rgb(0x5A, 0xE0, 0xFF), cyan_sh = Rgb(0x10, 0x4A, 0x66);
+              const uint16_t white = Rgb(0xF2, 0xF6, 0xFF), white_sh = Rgb(0x30, 0x38, 0x58);
+              const uint16_t amber = Rgb(0xFF, 0xB0, 0x00), grey = Rgb(0x90, 0xA0, 0xD0);
+
+              DrawCentered(cv, "CIANJUR", cx, 7, 2, pink, pink_sh, true);
+              DrawText(cv, "SAAT INI", 6, 25, 1, grey);
+              if (st.has_time) {
+                  char tm[8];
+                  snprintf(tm, sizeof(tm), "%02d:%02d", st.hour % 100, st.min % 100);
+                  DrawText(cv, tm, W - 6 - TextWidth(tm, 1), 25, 1, amber);
+              }
+
+              Weather wd = Describe(st.code, st.is_day);
+              DrawIcon(cv, wd.icon, 8, 34, 2, phase);
+              char t[8];
+              int tv = st.temp;
+              if (tv < -9) tv = -9;
+              if (tv > 99) tv = 99;
+              snprintf(t, sizeof(t), "%d", tv);
+              int num_w = TextWidth(t, 3);
+              int tx = 48;
+              DrawText(cv, t, tx, 38, 3, white, white_sh, true);
+              DrawText(cv, "^", tx + num_w + 2, 36, 2, white, white_sh, true);
+              DrawText(cv, "C", tx + num_w + 2 + 12 + 2, 38, 3, white, white_sh, true);
+              // kondisi (kata panjang: maksimal 16 huruf = 95 px)
+              DrawCentered(cv, DescribeLong(st.code), cx, 70, 1, cyan, cyan_sh, true);
+              char f[24];
+              snprintf(f, sizeof(f), "TERASA %d^", st.feels);
+              DrawCentered(cv, f, cx, 80, 1, grey);
+
+              for (int x = 6; x < W - 6; x += 4) cv.Rect(x, 92, 2, 1, frame);
+
+              // Tabel per jam: 5 kolom
+              const int colw = 24, x0 = (W - colw * 5) / 2;
+              for (int i = 0; i < st.n_hours && i < 5; i++) {
+                  const State::Hour& hr = st.hours[i];
+                  int ccx = x0 + i * colw + colw / 2;
+                  char b[12];
+                  snprintf(b, sizeof(b), "%d", hr.temp);
+                  DrawCentered(cv, b, ccx, 97, 1, white);
+                  snprintf(b, sizeof(b), "%d%%", hr.pop);
+                  DrawCentered(cv, b, ccx, 107, 1, hr.pop >= 50 ? cyan : grey);
+                  DrawIcon(cv, Describe(hr.code, hr.is_day).icon, ccx - 8, 116, 1, 0);
+                  if (i == 0) snprintf(b, sizeof(b), "NOW");
+                  else snprintf(b, sizeof(b), "%02d", hr.hh % 100);
+                  DrawCentered(cv, b, ccx, 136, 1, i == 0 ? amber : grey);
+              }
+              char e[32];
+              snprintf(e, sizeof(e), "LEMBAB %d%%  ANGIN %d", st.humidity, st.wind);
+              DrawCentered(cv, e, cx, 147, 1, grey);
+          }
+
           inline void Render(uint16_t* buf, int w, int h, const State& st) {
               const uint16_t bg1 = Rgb(0x0B, 0x10, 0x26);
               const uint16_t bg2 = Rgb(0x0E, 0x14, 0x30);  // garis halus ala layar CRT
@@ -305,6 +392,11 @@ jobs:
               cv.Rect(W - 5, 0, 5, 1, pink); cv.Rect(W - 1, 0, 1, 5, pink);
               cv.Rect(0, H - 1, 5, 1, pink); cv.Rect(0, H - 5, 1, 5, pink);
               cv.Rect(W - 5, H - 1, 5, 1, pink); cv.Rect(W - 1, H - 5, 1, 5, pink);
+
+              if (st.page == 1 && st.has_weather && st.has_detail) {
+                  RenderDetail(cv, W, H, st);
+                  return;
+              }
 
               // Kota
               DrawCentered(cv, "CIANJUR", cx, 9, 2, pink, pink_sh, true);
@@ -516,6 +608,11 @@ jobs:
               int temp_ = 0;
               int code_ = 0;
               bool is_day_ = true;
+              // detail untuk halaman cuaca
+              bool has_detail_ = false;
+              int feels_ = 0, humidity_ = 0, wind_ = 0;
+              int n_hours_ = 0;
+              struct Hour { int temp, pop, code, hh; bool is_day; } hours_[5] = {};
               int64_t next_weather_ms_ = 0;
               int64_t last_render_ms_ = 0;
           };
@@ -535,6 +632,7 @@ jobs:
           #include <freertos/task.h>
 
           #include <cmath>
+          #include <cstdlib>
           #include <cstring>
           #include <ctime>
           #include <string>
@@ -544,7 +642,12 @@ jobs:
           // Cianjur, Jawa Barat
           #define WEATHER_URL \
               "https://api.open-meteo.com/v1/forecast?latitude=-6.82&longitude=107.14" \
-              "&current=temperature_2m,weather_code,is_day&timezone=Asia%2FJakarta"
+              "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,is_day,wind_speed_10m" \
+              "&hourly=temperature_2m,precipitation_probability,weather_code,is_day" \
+              "&forecast_hours=6&timezone=Asia%2FJakarta"
+
+          // Cuaca diperbarui tiap 10 menit (bila gagal, coba lagi 2 menit kemudian).
+          #define WEATHER_REFRESH_MS (10 * 60 * 1000)
 
           static int64_t NowMs() {
               return esp_timer_get_time() / 1000;
@@ -625,6 +728,16 @@ jobs:
               st.temp = temp_;
               st.code = code_;
               st.is_day = is_day_;
+              st.has_detail = has_detail_;
+              st.feels = feels_;
+              st.humidity = humidity_;
+              st.wind = wind_;
+              st.n_hours = n_hours_;
+              for (int i = 0; i < n_hours_ && i < 5; i++) {
+                  st.hours[i] = {hours_[i].temp, hours_[i].pop, hours_[i].code, hours_[i].hh, hours_[i].is_day};
+              }
+              // bergantian: jam besar 8 detik, detail cuaca 8 detik
+              st.page = ((NowMs() / 1000) % 16) >= 8 ? 1 : 0;
               saver::Render(reinterpret_cast<uint16_t*>(buf_), w_, h_, st);
               lv_obj_invalidate(img_);
               last_render_ms_ = NowMs();
@@ -685,6 +798,50 @@ jobs:
                       is_day_ = !cJSON_IsNumber(day) || day->valueint != 0;
                       has_weather_ = true;
                       ok = true;
+                      cJSON* ap = cJSON_GetObjectItem(cur, "apparent_temperature");
+                      cJSON* rh = cJSON_GetObjectItem(cur, "relative_humidity_2m");
+                      cJSON* wd = cJSON_GetObjectItem(cur, "wind_speed_10m");
+                      feels_ = cJSON_IsNumber(ap) ? (int)lround(ap->valuedouble) : temp_;
+                      humidity_ = cJSON_IsNumber(rh) ? (int)lround(rh->valuedouble) : 0;
+                      wind_ = cJSON_IsNumber(wd) ? (int)lround(wd->valuedouble) : 0;
+                      // tabel per jam
+                      has_detail_ = false;
+                      cJSON* hr = cJSON_GetObjectItem(root, "hourly");
+                      if (cJSON_IsObject(hr)) {
+                          cJSON* tt = cJSON_GetObjectItem(hr, "time");
+                          cJSON* ht = cJSON_GetObjectItem(hr, "temperature_2m");
+                          cJSON* hp = cJSON_GetObjectItem(hr, "precipitation_probability");
+                          cJSON* hc = cJSON_GetObjectItem(hr, "weather_code");
+                          cJSON* hd = cJSON_GetObjectItem(hr, "is_day");
+                          int n = cJSON_IsArray(tt) ? cJSON_GetArraySize(tt) : 0;
+                          if (n > 5) n = 5;
+                          int got = 0;
+                          for (int i = 0; i < n; i++) {
+                              cJSON* ts = cJSON_GetArrayItem(tt, i);
+                              cJSON* tv = cJSON_IsArray(ht) ? cJSON_GetArrayItem(ht, i) : nullptr;
+                              cJSON* pv = cJSON_IsArray(hp) ? cJSON_GetArrayItem(hp, i) : nullptr;
+                              cJSON* cv2 = cJSON_IsArray(hc) ? cJSON_GetArrayItem(hc, i) : nullptr;
+                              cJSON* dv = cJSON_IsArray(hd) ? cJSON_GetArrayItem(hd, i) : nullptr;
+                              if (!cJSON_IsString(ts) || !cJSON_IsNumber(tv) || !cJSON_IsNumber(cv2)) continue;
+                              const char* s = ts->valuestring;   // "2026-12-10T16:00"
+                              const char* tp = strchr(s, 'T');
+                              int hh = tp ? atoi(tp + 1) : 0;
+                              hours_[got].hh = hh;
+                              hours_[got].temp = (int)lround(tv->valuedouble);
+                              hours_[got].pop = cJSON_IsNumber(pv) ? (int)lround(pv->valuedouble) : 0;
+                              hours_[got].code = cv2->valueint;
+                              hours_[got].is_day = !cJSON_IsNumber(dv) || dv->valueint != 0;
+                              got++;
+                          }
+                          if (got > 0) {
+                              // kolom pertama = kondisi sekarang
+                              hours_[0].temp = temp_;
+                              hours_[0].code = code_;
+                              hours_[0].is_day = is_day_;
+                              n_hours_ = got;
+                              has_detail_ = true;
+                          }
+                      }
                       ESP_LOGI(TAG, "Cuaca Cianjur: %d C, kode %d", temp_, code_);
                   }
               }
@@ -717,7 +874,7 @@ jobs:
 
                   if (now >= next_weather_ms_) {
                       bool ok = FetchWeather();
-                      next_weather_ms_ = NowMs() + (ok ? 30 * 60 * 1000 : 2 * 60 * 1000);
+                      next_weather_ms_ = NowMs() + (ok ? WEATHER_REFRESH_MS : 2 * 60 * 1000);
                   }
               }
           }
@@ -1321,6 +1478,7 @@ jobs:
               int cat = 0;
               bool guessed[26] = {};
               char wrong_letters[8] = "";
+              char cursor = 'A';  // huruf terpilih untuk pemilih dengan tombol
               int wrong = 0;
 
               // Pilih kategori dari kata bebas ("hewan", "buah", ...); kosong / tidak dikenal = acak.
@@ -1348,7 +1506,17 @@ jobs:
                   memset(guessed, 0, sizeof(guessed));
                   wrong = 0;
                   wrong_letters[0] = 0;
+                  cursor = 'A';
                   status = kPlaying;
+              }
+
+              // Geser pemilih huruf ke huruf berikutnya (dir=+1) atau sebelumnya (dir=-1) yang belum ditebak.
+              void MoveCursor(int dir) {
+                  for (int i = 0; i < 26; i++) {
+                      int idx = ((cursor - 'A') + dir + 26) % 26;
+                      cursor = (char)('A' + idx);
+                      if (!guessed[idx]) return;
+                  }
               }
 
               int Length() const { return (int)strlen(word); }
@@ -1380,6 +1548,7 @@ jobs:
                   if (guessed[c - 'A']) return kRepeat;
                   // huruf salah juga ditandai agar tidak dihitung dua kali
                   guessed[c - 'A'] = true;
+                  if (guessed[cursor - 'A']) MoveCursor(1);
                   int n = 0;
                   for (int i = 0; word[i]; i++)
                       if (word[i] == c) n++;
@@ -1489,27 +1658,36 @@ jobs:
                   bool shown = hm.Revealed(i);
                   char s[2] = {hm.word[i], 0};
                   if (shown) {
-                      DrawText(cv, s, x, 106, 2, amber, amber_sh, true);
+                      DrawText(cv, s, x, 104, 2, amber, amber_sh, true);
                   } else if (lost) {
-                      DrawText(cv, s, x, 106, 2, red);
+                      DrawText(cv, s, x, 104, 2, red);
                   }
-                  cv.Rect(x, 122, 10, 2, white);
+                  cv.Rect(x, 120, 10, 2, white);
               }
 
               // Huruf salah
-              DrawText(cv, "SALAH", 8, 133, 1, gray);
+              DrawText(cv, "SALAH", 8, 128, 1, gray);
               for (int i = 0; hm.wrong_letters[i]; i++) {
                   char s[2] = {hm.wrong_letters[i], 0};
-                  DrawText(cv, s, 44 + i * 12, 130, 2, pink);
+                  DrawText(cv, s, 44 + i * 12, 125, 2, pink);
               }
 
-              // Keterangan bawah
+              // Pemilih huruf / hasil akhir
               if (hm.status == Hangman::kWon) {
-                  if (phase) DrawCentered(cv, "MENANG", W / 2, 150, 1, amber);
+                  if (phase) DrawCentered(cv, "MENANG", W / 2, 143, 2, amber, amber_sh, true);
               } else if (lost) {
-                  if (phase) DrawCentered(cv, "KALAH", W / 2, 150, 1, red);
+                  if (phase) DrawCentered(cv, "KALAH", W / 2, 143, 2, red);
               } else {
-                  DrawCentered(cv, "SEBUT HURUF", W / 2, 150, 1, man);
+                  char c[2] = {hm.cursor, 0};
+                  cv.Rect(52, 140, 24, 18, Rgb(0x1A, 0x24, 0x58));
+                  cv.Rect(52, 140, 24, 1, man);
+                  cv.Rect(52, 157, 24, 1, man);
+                  DrawCentered(cv, c, W / 2, 143, 2, amber, amber_sh, true);
+                  // panah kiri dan kanan (segitiga piksel)
+                  for (int i = 0; i < 5; i++) {
+                      cv.Rect(38 + i, 148 - i, 1, 1 + i * 2, man);
+                      cv.Rect(90 - i, 148 - i, 1, 1 + i * 2, man);
+                  }
               }
           }
 
@@ -1570,6 +1748,15 @@ jobs:
               // belok relatif: -1 kiri, +1 kanan
               void Turn(int rel) {
                   if (nq < 2) queue[nq++] = rel;
+              }
+
+              // Hadapkan ular ke arah mutlak (0 atas, 1 kanan, 2 bawah, 3 kiri); berbalik arah diabaikan.
+              void Face(int abs_dir) {
+                  int d = dir;
+                  for (int i = 0; i < nq; i++) d = (d + queue[i] + 4) % 4;
+                  int rel = (abs_dir - d + 4) % 4;
+                  if (rel == 1) Turn(1);
+                  else if (rel == 3) Turn(-1);
               }
 
               int IntervalMs() const {
@@ -1911,13 +2098,16 @@ jobs:
 
           #include "display/display.h"
           #include "hiburan_core.h"
+          #include "permainan.h"
 
-          // Hiburan di layar: hangman, snake, dadu, koin, dan jam pasir.
+          // Hiburan di layar: Game Room (menu), hangman, snake, sokoban, flappy birb, stack tower,
+          // dino run, nitro racing, dadu, koin, dan jam pasir.
           // Dikendalikan lewat suara (alat MCP self.hangman.*, self.snake.*, self.fun.*)
           // dan tombol saat game berjalan.
           class Hiburan {
           public:
-              enum class Tombol { kBicara, kNaik, kTurun, kTidur };
+              // kBicara/kNaik/kTurun/kTidur = empat tombol lama; kAtas..kAksi = tombol khusus game.
+              enum class Tombol { kBicara, kNaik, kTurun, kTidur, kAtas, kBawah, kKiri, kKanan, kAksi, kAksi2 };
 
               // keep_awake dipanggil tiap detik selama hiburan tampil (agar screen saver tidak muncul).
               Hiburan(Display* display, std::function<void()> keep_awake);
@@ -1925,8 +2115,11 @@ jobs:
               // Dipanggil dari tombol. true = tombol sudah dipakai game (jangan diproses lagi).
               bool OnButton(Tombol tombol);
 
+              // Tahan tombol tidur: tutup hiburan yang sedang tampil. true = ada yang ditutup.
+              bool OnTidurPanjang();
+
           private:
-              enum class Mode { kNone, kHangman, kSnake, kDice, kCoin, kHourglass };
+              enum class Mode { kNone, kHangman, kSnake, kDice, kCoin, kHourglass, kRoom, kSokoban, kFlappy, kStack, kDino, kRacing };
 
               static void TaskEntry(void* arg);
               void Loop();
@@ -1938,6 +2131,19 @@ jobs:
               void ShowLocked(Mode mode);
               void HideLocked();
               void TouchLocked();
+
+              // Pembuka tiap game (mutex_ sudah dipegang)
+              void OpenRoomLocked();
+              void StartGameLocked(int id);
+              void StartHangmanLocked(int cat);
+              void StartSnakeLocked();
+              bool StartCoinLocked();
+              void StartDiceLocked(int sides, int count);
+              void StartHourglassLocked(int total_seconds, const char* label);
+              bool BackLocked();            // tombol tidur: kembali ke Game Room atau tutup
+              void CloseOrRoomLocked();     // setelah game selesai sendiri
+              void SaveBestLocked();
+              void AddGameTool(const char* name, const char* desc, int id, const char* controls);
 
               Display* display_;
               std::function<void()> keep_awake_;
@@ -1980,6 +2186,25 @@ jobs:
               int64_t hg_finish_ms_ = 0;
               int64_t hg_last_bell_ms_ = 0;
 
+              // Game Room dan game retro
+              bool from_room_ = false;
+              bool busy_ = false;  // asisten sedang bicara/menyambung: game real-time dijeda
+              int room_sel_ = 0;
+              int64_t last_tick_ms_ = 0;
+              fun::Sokoban sk_;
+              fun::Flappy fl_;
+              fun::Stack st_;
+              fun::Dino dn_;
+              fun::Racing rc_;
+              int sok_level_ = 0;
+              int saved_lvl_ = 0;
+              int saved_[fun::kGameCount] = {};  // rekor yang sudah tersimpan di memori
+
+              // Putus percakapan setelah hangman ditutup dengan tombol (asisten masih menanyakan huruf)
+              bool end_chat_ = false;
+              bool end_chat_abort_sent_ = false;
+              int64_t end_chat_deadline_ms_ = 0;
+
               // tampilan
               lv_obj_t* img_ = nullptr;
               lv_image_dsc_t dsc_ = {};
@@ -1995,6 +2220,7 @@ jobs:
           #include "assets/lang_config.h"
           #include "board.h"
           #include "mcp_server.h"
+          #include "settings.h"
 
           #include <cJSON.h>
           #include <esp_heap_caps.h>
@@ -2057,9 +2283,25 @@ jobs:
               return Json(o);
           }
 
+          static const char* const kBestKey[fun::kGameCount] = {"b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9"};
+
           Hiburan::Hiburan(Display* display, std::function<void()> keep_awake)
               : display_(display), keep_awake_(std::move(keep_awake)) {
               rng_.Seed(esp_random());
+              {
+                  Settings s("tiara_game", false);
+                  for (int i = 0; i < fun::kGameCount; i++) {
+                      saved_[i] = s.GetInt(kBestKey[i], 0);
+                  }
+                  sok_level_ = s.GetInt("lvl", 0);
+                  saved_lvl_ = sok_level_;
+              }
+              sn_.best = saved_[fun::kGSnake];
+              fl_.best = saved_[fun::kGFlappy];
+              st_.best = saved_[fun::kGStack];
+              dn_.best = saved_[fun::kGDino];
+              rc_.best = saved_[fun::kGRacing];
+              sk_.Load(sok_level_);
               RegisterTools();
               xTaskCreate(&Hiburan::TaskEntry, "hiburan", 8192, this, 2, nullptr);
           }
@@ -2140,6 +2382,48 @@ jobs:
                       fun::RenderHourglass(px, w_, h_, (int)left, (int)hg_total_ms_, hg_label_, hg_finished_, (int)(now % 100000));
                       break;
                   }
+                  case Mode::kRoom: {
+                      char info[40] = "";
+                      switch (room_sel_) {
+                          case fun::kGSokoban:
+                              snprintf(info, sizeof(info), "LEVEL %d", sok_level_ + 1);
+                              break;
+                          case fun::kGSnake:
+                              snprintf(info, sizeof(info), "TOP %d", sn_.best);
+                              break;
+                          case fun::kGFlappy:
+                              snprintf(info, sizeof(info), "TOP %d", fl_.best);
+                              break;
+                          case fun::kGStack:
+                              snprintf(info, sizeof(info), "TOP %d", st_.best);
+                              break;
+                          case fun::kGDino:
+                              snprintf(info, sizeof(info), "TOP %d", dn_.best);
+                              break;
+                          case fun::kGRacing:
+                              snprintf(info, sizeof(info), "TOP %d", rc_.best);
+                              break;
+                          default:
+                              break;
+                      }
+                      fun::RenderRoom(px, w_, h_, room_sel_, phase, info);
+                      break;
+                  }
+                  case Mode::kSokoban:
+                      fun::RenderSokoban(px, w_, h_, sk_, false, phase);
+                      break;
+                  case Mode::kFlappy:
+                      fun::RenderFlappy(px, w_, h_, fl_, busy_, phase);
+                      break;
+                  case Mode::kStack:
+                      fun::RenderStack(px, w_, h_, st_, busy_, phase);
+                      break;
+                  case Mode::kDino:
+                      fun::RenderDino(px, w_, h_, dn_, busy_, phase);
+                      break;
+                  case Mode::kRacing:
+                      fun::RenderRacing(px, w_, h_, rc_, busy_, phase);
+                      break;
                   default:
                       return;
               }
@@ -2155,6 +2439,7 @@ jobs:
           void Hiburan::ShowLocked(Mode mode) {
               mode_ = mode;
               last_input_ms_ = NowMs();
+              last_tick_ms_ = last_input_ms_;
               DisplayLockGuard lock(display_);
               if (!lock || !EnsureUi()) {
                   mode_ = Mode::kNone;
@@ -2167,71 +2452,364 @@ jobs:
 
           void Hiburan::HideLocked() {
               mode_ = Mode::kNone;
+              from_room_ = false;
               DisplayLockGuard lock(display_);
               if (img_ != nullptr) {
                   lv_obj_add_flag(img_, LV_OBJ_FLAG_HIDDEN);
               }
           }
 
+          // ------------------------------------------------------------------ pembuka game
+
+          void Hiburan::OpenRoomLocked() {
+              from_room_ = false;
+              ShowLocked(Mode::kRoom);
+          }
+
+          void Hiburan::StartHangmanLocked(int cat) {
+              hm_.Start(cat, rng_);
+              hm_finished_ms_ = 0;
+              ShowLocked(Mode::kHangman);
+          }
+
+          void Hiburan::StartSnakeLocked() {
+              sn_.Reset(rng_);
+              sn_paused_manual_ = false;
+              sn_paused_ext_ = false;
+              sn_next_step_ms_ = NowMs() + 800;
+              ShowLocked(Mode::kSnake);
+          }
+
+          bool Hiburan::StartCoinLocked() {
+              bool angka = rng_.Range(2) == 0;
+              coin_flips_ = 6 + (angka ? 0 : 1) + 2 * rng_.Range(2);
+              coin_start_ms_ = NowMs();
+              ShowLocked(Mode::kCoin);
+              return angka;
+          }
+
+          void Hiburan::StartDiceLocked(int sides, int count) {
+              dice_sides_ = sides < 2 ? 2 : (sides > 100 ? 100 : sides);
+              dice_count_ = count < 1 ? 1 : (count > 3 ? 3 : count);
+              for (int i = 0; i < 3; i++) {
+                  dice_vals_[i] = 1 + rng_.Range(dice_sides_);
+                  dice_shown_[i] = dice_vals_[i];
+              }
+              dice_start_ms_ = NowMs();
+              dice_shake_ms_ = 0;
+              ShowLocked(Mode::kDice);
+          }
+
+          void Hiburan::StartHourglassLocked(int total_seconds, const char* label) {
+              if (total_seconds < 1) total_seconds = 1;
+              if (total_seconds > 3600) total_seconds = 3600;
+              char clean[24];
+              saver::Sanitize(label, clean, sizeof(clean));
+              strncpy(hg_label_, clean, sizeof(hg_label_) - 1);
+              hg_label_[20] = 0;  // maksimal 20 huruf agar muat di layar
+              hg_total_ms_ = (int64_t)total_seconds * 1000;
+              hg_start_ms_ = NowMs();
+              hg_finished_ = false;
+              ShowLocked(Mode::kHourglass);
+          }
+
+          void Hiburan::StartGameLocked(int id) {
+              switch (id) {
+                  case fun::kGHangman:
+                      StartHangmanLocked(Hangman::CategoryFromText(""));
+                      break;
+                  case fun::kGSnake:
+                      StartSnakeLocked();
+                      break;
+                  case fun::kGSokoban:
+                      sk_.Load(sok_level_);
+                      ShowLocked(Mode::kSokoban);
+                      break;
+                  case fun::kGFlappy:
+                      fl_.Reset(rng_);
+                      ShowLocked(Mode::kFlappy);
+                      break;
+                  case fun::kGStack:
+                      st_.Reset();
+                      ShowLocked(Mode::kStack);
+                      break;
+                  case fun::kGDino:
+                      dn_.Reset();
+                      ShowLocked(Mode::kDino);
+                      break;
+                  case fun::kGRacing:
+                      rc_.Reset();
+                      ShowLocked(Mode::kRacing);
+                      break;
+                  case fun::kGDice:
+                      StartDiceLocked(6, 1);
+                      break;
+                  case fun::kGCoin:
+                      StartCoinLocked();
+                      break;
+                  default:
+                      StartHourglassLocked(300, "TIMER");
+                      break;
+              }
+          }
+
+          // Menyimpan rekor baru ke memori permanen (hanya saat berubah).
+          void Hiburan::SaveBestLocked() {
+              int now_best[fun::kGameCount] = {};
+              now_best[fun::kGSnake] = sn_.best;
+              now_best[fun::kGFlappy] = fl_.best;
+              now_best[fun::kGStack] = st_.best;
+              now_best[fun::kGDino] = dn_.best;
+              now_best[fun::kGRacing] = rc_.best;
+              bool ubah = sok_level_ != saved_lvl_;
+              for (int i = 0; i < fun::kGameCount; i++) {
+                  if (now_best[i] > saved_[i]) ubah = true;
+              }
+              if (!ubah) {
+                  return;
+              }
+              Settings s("tiara_game", true);
+              if (sok_level_ != saved_lvl_) {
+                  saved_lvl_ = sok_level_;
+                  s.SetInt("lvl", sok_level_);
+              }
+              for (int i = 0; i < fun::kGameCount; i++) {
+                  if (now_best[i] > saved_[i]) {
+                      saved_[i] = now_best[i];
+                      s.SetInt(kBestKey[i], now_best[i]);
+                  }
+              }
+          }
+
+          // Setelah game selesai sendiri atau ditutup: kembali ke Game Room bila dibuka dari sana.
+          void Hiburan::CloseOrRoomLocked() {
+              if (from_room_) {
+                  OpenRoomLocked();
+              } else {
+                  HideLocked();
+              }
+          }
+
+          // Tombol tidur: dari game kembali ke Game Room, dari Game Room (atau game biasa) menutup.
+          bool Hiburan::BackLocked() {
+              bool hangman_jalan = mode_ == Mode::kHangman && !hm_.Finished();
+              if (mode_ == Mode::kRoom) {
+                  HideLocked();
+              } else {
+                  CloseOrRoomLocked();
+              }
+              if (hangman_jalan) {
+                  // Asisten masih menunggu huruf: akhiri percakapan agar tidak terus bertanya.
+                  end_chat_ = true;
+                  end_chat_abort_sent_ = false;
+                  end_chat_deadline_ms_ = NowMs() + 6000;
+              }
+              return true;
+          }
+
           // ------------------------------------------------------------------ tombol
 
           bool Hiburan::OnButton(Tombol tombol) {
               std::lock_guard<std::mutex> lock(mutex_);
+              const bool khusus = tombol == Tombol::kAtas || tombol == Tombol::kBawah || tombol == Tombol::kKiri ||
+                                  tombol == Tombol::kKanan || tombol == Tombol::kAksi || tombol == Tombol::kAksi2;
               if (mode_ == Mode::kNone) {
+                  if (khusus) {  // tombol game ditekan saat tidak ada game: buka Game Room
+                      OpenRoomLocked();
+                      return true;
+                  }
                   return false;
               }
               TouchLocked();
+              dirty_ = true;
 
-              if (tombol == Tombol::kTidur) {  // tombol tidur menutup hiburan lebih dulu
-                  HideLocked();
-                  return true;
+              if (tombol == Tombol::kTidur) {
+                  return BackLocked();
               }
+
+              using fun::Key;
               switch (mode_) {
+                  case Mode::kRoom: {
+                      int n = fun::kGameCount;
+                      if (tombol == Tombol::kKiri || tombol == Tombol::kNaik) {
+                          room_sel_ = (room_sel_ + n - 1) % n;
+                      } else if (tombol == Tombol::kKanan || tombol == Tombol::kTurun) {
+                          room_sel_ = (room_sel_ + 1) % n;
+                      } else if (tombol == Tombol::kBawah) {
+                          int t = room_sel_ + 3;
+                          room_sel_ = t >= n ? room_sel_ % 3 : t;
+                      } else if (tombol == Tombol::kAtas) {
+                          int t = room_sel_ - 3;
+                          if (t < 0) {
+                              t = room_sel_ + 9;
+                              if (t >= n) t -= 3;
+                          }
+                          room_sel_ = t;
+                      } else if (tombol == Tombol::kAksi || tombol == Tombol::kAksi2) {
+                          int id = room_sel_;
+                          StartGameLocked(id);
+                          from_room_ = true;
+                      } else {
+                          return false;  // tombol bicara tetap untuk bercakap
+                      }
+                      return true;
+                  }
+                  case Mode::kHangman: {
+                      if (hm_.Finished()) {
+                          if (tombol == Tombol::kAksi || tombol == Tombol::kAksi2) {
+                              StartHangmanLocked(Hangman::CategoryFromText(""));
+                              return true;
+                          }
+                          return khusus || tombol != Tombol::kBicara;
+                      }
+                      // Pemilih huruf dengan tombol (tanpa suara)
+                      if (tombol == Tombol::kNaik || tombol == Tombol::kKanan || tombol == Tombol::kAksi2) {
+                          hm_.MoveCursor(1);
+                      } else if (tombol == Tombol::kTurun || tombol == Tombol::kKiri) {
+                          hm_.MoveCursor(-1);
+                      } else if (tombol == Tombol::kAtas) {
+                          for (int i = 0; i < 5; i++) hm_.MoveCursor(-1);
+                      } else if (tombol == Tombol::kBawah) {
+                          for (int i = 0; i < 5; i++) hm_.MoveCursor(1);
+                      } else if (tombol == Tombol::kAksi) {
+                          int count = 0;
+                          hm_.Guess(hm_.cursor, &count);
+                      } else {
+                          return false;  // tombol bicara tetap untuk bercakap
+                      }
+                      return true;
+                  }
                   case Mode::kSnake:
-                      if (tombol == Tombol::kNaik) {
+                      if (tombol == Tombol::kAtas) {
+                          sn_.Face(0);
+                      } else if (tombol == Tombol::kKanan) {
+                          sn_.Face(1);
+                      } else if (tombol == Tombol::kBawah) {
+                          sn_.Face(2);
+                      } else if (tombol == Tombol::kKiri) {
+                          sn_.Face(3);
+                      } else if (tombol == Tombol::kNaik) {
                           sn_.Turn(-1);
                       } else if (tombol == Tombol::kTurun) {
                           sn_.Turn(1);
-                      } else if (sn_.over) {
+                      } else if (sn_.over) {  // tombol bicara atau aksi: ulang
                           sn_.Reset(rng_);
                           sn_paused_manual_ = false;
                           sn_next_step_ms_ = NowMs() + 400;
                       } else {
                           sn_paused_manual_ = !sn_paused_manual_;
                       }
-                      dirty_ = true;
                       return true;
                   case Mode::kDice:
+                      if (tombol == Tombol::kAksi || tombol == Tombol::kAksi2) {
+                          StartDiceLocked(dice_sides_, dice_count_);
+                          return true;
+                      }
+                      if (khusus) return true;
+                      HideLocked();
+                      return false;
                   case Mode::kCoin:
+                      if (tombol == Tombol::kAksi || tombol == Tombol::kAksi2) {
+                          StartCoinLocked();
+                          return true;
+                      }
+                      if (khusus) return true;
                       HideLocked();
                       return false;
                   case Mode::kHourglass:
+                      if (khusus) return true;
                       if (hg_finished_) {
                           HideLocked();
                       }
                       return false;
+                  case Mode::kSokoban:
+                      if (tombol == Tombol::kAtas) sk_.Press(Key::kUp);
+                      else if (tombol == Tombol::kBawah) sk_.Press(Key::kDown);
+                      else if (tombol == Tombol::kKiri) sk_.Press(Key::kLeft);
+                      else if (tombol == Tombol::kKanan) sk_.Press(Key::kRight);
+                      else if (tombol == Tombol::kAksi) sk_.Press(Key::kAct);
+                      else if (tombol == Tombol::kAksi2) {
+                          if (sk_.solved) sk_.Press(Key::kAct);
+                          else sk_.Load(sk_.level);  // ulang level
+                      } else if (tombol == Tombol::kBicara) return false;
+                      sok_level_ = sk_.level;
+                      return true;
+                  case Mode::kFlappy:
+                      if (tombol == Tombol::kKiri || tombol == Tombol::kKanan) return true;
+                      if (tombol == Tombol::kBicara) return false;
+                      fl_.Press(Key::kAct, rng_);
+                      return true;
+                  case Mode::kStack:
+                      if (tombol == Tombol::kBicara) return false;
+                      st_.Press(Key::kAct);
+                      return true;
+                  case Mode::kDino:
+                      if (tombol == Tombol::kBicara) return false;
+                      if (tombol == Tombol::kBawah || tombol == Tombol::kTurun || tombol == Tombol::kAksi2) dn_.Press(Key::kDown);
+                      else dn_.Press(Key::kUp);
+                      return true;
+                  case Mode::kRacing:
+                      if (tombol == Tombol::kBicara) return false;
+                      if (tombol == Tombol::kKiri || tombol == Tombol::kNaik) rc_.Press(Key::kLeft);
+                      else if (tombol == Tombol::kKanan || tombol == Tombol::kTurun) rc_.Press(Key::kRight);
+                      else if (tombol == Tombol::kAtas || tombol == Tombol::kAksi) rc_.Press(Key::kAct);
+                      else if (tombol == Tombol::kBawah || tombol == Tombol::kAksi2) rc_.Press(Key::kDown);  // rem
+                      return true;
                   default:
                       return false;
               }
+          }
+
+          bool Hiburan::OnTidurPanjang() {
+              std::lock_guard<std::mutex> lock(mutex_);
+              if (mode_ == Mode::kNone) {
+                  return false;
+              }
+              bool hangman_jalan = mode_ == Mode::kHangman && !hm_.Finished();
+              HideLocked();
+              if (hangman_jalan) {
+                  end_chat_ = true;
+                  end_chat_abort_sent_ = false;
+                  end_chat_deadline_ms_ = NowMs() + 6000;
+              }
+              return true;
           }
 
           // ------------------------------------------------------------------ loop
 
           void Hiburan::Loop() {
               while (true) {
-                  vTaskDelay(pdMS_TO_TICKS(40));
+                  vTaskDelay(pdMS_TO_TICKS(30));
                   bool keep = false;
                   bool bell = false;
                   bool kosong = false;
-                  bool idle = Application::GetInstance().GetDeviceState() == kDeviceStateIdle;
+                  bool toggle_chat = false;
+                  auto state = Application::GetInstance().GetDeviceState();
+                  bool busy = state == kDeviceStateSpeaking || state == kDeviceStateConnecting;
                   {
                       std::lock_guard<std::mutex> lock(mutex_);
+                      // Akhiri percakapan setelah hangman ditutup dengan tombol.
+                      if (end_chat_) {
+                          int64_t t = NowMs();
+                          if (t > end_chat_deadline_ms_ || state == kDeviceStateIdle) {
+                              end_chat_ = false;
+                          } else if (state == kDeviceStateListening) {
+                              toggle_chat = true;
+                              end_chat_ = false;
+                          } else if (state == kDeviceStateSpeaking && !end_chat_abort_sent_) {
+                              toggle_chat = true;  // hentikan bicara dulu, lalu tutup saat mendengarkan
+                              end_chat_abort_sent_ = true;
+                          }
+                      }
                       if (mode_ == Mode::kNone) {
                           kosong = true;
                       }
                   }
+                  if (toggle_chat) {
+                      Application::GetInstance().ToggleChatState();
+                  }
                   if (kosong) {
-                      vTaskDelay(pdMS_TO_TICKS(160));
+                      vTaskDelay(pdMS_TO_TICKS(130));
                       continue;
                   }
                   {
@@ -2240,14 +2818,25 @@ jobs:
                           continue;
                       }
                       int64_t now = NowMs();
+                      int dt = (int)(now - last_tick_ms_);
+                      last_tick_ms_ = now;
+                      if (dt > 100) dt = 100;
+                      busy_ = busy;
                       if (now - last_keep_ms_ >= 1000) {
                           last_keep_ms_ = now;
                           keep = true;
                       }
 
-                      bool tidak_aktif = (mode_ == Mode::kHangman || mode_ == Mode::kSnake) && now - last_input_ms_ > 10 * 60 * 1000;
+                      bool singkat = mode_ == Mode::kDice || mode_ == Mode::kCoin || mode_ == Mode::kHourglass;
+                      bool tidak_aktif = !singkat && now - last_input_ms_ > 10 * 60 * 1000;
                       if (tidak_aktif) {
+                          bool hangman_jalan = mode_ == Mode::kHangman && !hm_.Finished();
                           HideLocked();
+                          if (hangman_jalan) {
+                              end_chat_ = true;
+                              end_chat_abort_sent_ = false;
+                              end_chat_deadline_ms_ = now + 6000;
+                          }
                       } else {
                           int64_t period = 500;  // kedip pelan
                           switch (mode_) {
@@ -2256,12 +2845,12 @@ jobs:
                                       if (hm_finished_ms_ == 0) {
                                           hm_finished_ms_ = now;
                                       } else if (now - hm_finished_ms_ > 20000) {
-                                          HideLocked();
+                                          CloseOrRoomLocked();
                                       }
                                   }
                                   break;
                               case Mode::kSnake:
-                                  sn_paused_ext_ = !idle;
+                                  sn_paused_ext_ = busy;
                                   if (!sn_.over && !sn_paused_manual_ && !sn_paused_ext_ && now >= sn_next_step_ms_) {
                                       sn_.Step(rng_);
                                       sn_next_step_ms_ = now + sn_.IntervalMs();
@@ -2279,7 +2868,7 @@ jobs:
                                           }
                                       }
                                   } else if (t > 9000) {
-                                      HideLocked();
+                                      CloseOrRoomLocked();
                                   }
                                   break;
                               }
@@ -2287,7 +2876,7 @@ jobs:
                                   int64_t t = now - coin_start_ms_;
                                   period = t < 1700 ? 40 : 500;
                                   if (t > 8000) {
-                                      HideLocked();
+                                      CloseOrRoomLocked();
                                   }
                                   break;
                               }
@@ -2300,7 +2889,7 @@ jobs:
                                   }
                                   if (hg_finished_) {
                                       if (now - hg_finish_ms_ > 30000) {
-                                          HideLocked();
+                                          CloseOrRoomLocked();
                                       } else if (now - hg_last_bell_ms_ >= 3000) {
                                           hg_last_bell_ms_ = now;
                                           bell = true;
@@ -2308,9 +2897,28 @@ jobs:
                                   }
                                   break;
                               }
+                              case Mode::kFlappy:
+                                  period = 30;
+                                  if (!busy) fl_.Update(dt, rng_);
+                                  break;
+                              case Mode::kStack:
+                                  period = 30;
+                                  if (!busy) st_.Update(dt);
+                                  break;
+                              case Mode::kDino:
+                                  period = 30;
+                                  if (!busy) dn_.Update(dt, rng_);
+                                  break;
+                              case Mode::kRacing:
+                                  period = 30;
+                                  if (!busy) rc_.Update(dt, rng_);
+                                  break;
+                              case Mode::kSokoban:
+                              case Mode::kRoom:
                               default:
                                   break;
                           }
+                          SaveBestLocked();
                           if (mode_ != Mode::kNone && (dirty_ || now - last_render_ms_ >= period)) {
                               DisplayLockGuard dl(display_);
                               if (dl) {
@@ -2330,6 +2938,21 @@ jobs:
 
           // ------------------------------------------------------------------ alat MCP
 
+          void Hiburan::AddGameTool(const char* name, const char* desc, int id, const char* controls) {
+              std::string controls_s = controls;
+              McpServer::GetInstance().AddTool(name, desc, PropertyList(),
+                  [this, id, controls_s](const PropertyList&) -> ReturnValue {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      StartGameLocked(id);
+                      from_room_ = false;
+                      cJSON* o = cJSON_CreateObject();
+                      cJSON_AddBoolToObject(o, "success", true);
+                      cJSON_AddStringToObject(o, "controls", controls_s.c_str());
+                      cJSON_AddStringToObject(o, "note", "Say ONE very short sentence with the controls, then stop talking. The person plays with the buttons.");
+                      return Json(o);
+                  });
+          }
+
           void Hiburan::RegisterTools() {
               auto& mcp = McpServer::GetInstance();
 
@@ -2344,25 +2967,26 @@ jobs:
                   [this](const PropertyList& p) -> ReturnValue {
                       std::lock_guard<std::mutex> lock(mutex_);
                       int cat = Hangman::CategoryFromText(p["category"].value<std::string>().c_str());
-                      hm_.Start(cat, rng_);
-                      hm_finished_ms_ = 0;
-                      ShowLocked(Mode::kHangman);
+                      StartHangmanLocked(cat);
+                      from_room_ = false;
                       return HangmanJson(hm_, nullptr, 0);
                   });
 
               mcp.AddTool("self.hangman.guess",
-                  "Guess one letter in the running hangman game. Letters spoken in Indonesian ('be' = B, 'ce' = C, 'de' = D, 'ef' = F, "
+                  "Guess one letter in the running hangman game. Speech recognition often mishears single letters, so if the person says something like \"huruf A\" or \"A untuk ayam\" use that letter, and ask them to repeat when unsure. The person can also pick letters with the buttons. "
+                  "Letters spoken in Indonesian ('be' = B, 'ce' = C, 'de' = D, 'ef' = F, "
                   "'ge' = G, 'ha' = H, 'ka' = K, 'el' = L, 'em' = M, 'en' = N, 'pe' = P, 'ki' = Q, 'er' = R, 'es' = S, 'te' = T, "
                   "'ve' = V, 'we' = W, 'eks' = X, 'ye' = Y, 'zet' = Z) must be converted to a single capital letter A-Z. "
                   "Report the result briefly: hit or miss, how many times the letter appears, the masked word and the lives left. "
-                  "When status is won or lost, congratulate or console and say the word.",
+                  "When status is won or lost, congratulate or console and say the word. "
+                  "If the result says the game was closed, STOP asking for letters and just say the game is closed.",
                   PropertyList({
                       Property("letter", kPropertyTypeString),
                   }),
                   [this](const PropertyList& p) -> ReturnValue {
                       std::lock_guard<std::mutex> lock(mutex_);
                       if (hm_.status == Hangman::kIdle || mode_ != Mode::kHangman) {
-                          return Fail("Belum ada permainan hangman yang berjalan. Mulai dulu dengan self.hangman.start.");
+                          return Fail("The hangman game was closed by the player. Do NOT ask for letters any more; just say briefly that the game is closed.");
                       }
                       if (hm_.Finished()) {
                           return Fail("Permainan sudah selesai. Mulai lagi dengan self.hangman.start.");
@@ -2392,7 +3016,7 @@ jobs:
                   [this](const PropertyList& p) -> ReturnValue {
                       std::lock_guard<std::mutex> lock(mutex_);
                       if (hm_.status != Hangman::kPlaying || mode_ != Mode::kHangman) {
-                          return Fail("Tidak ada permainan hangman yang sedang berjalan.");
+                          return Fail("The hangman game is not running (the player may have closed it). Do NOT ask for letters any more.");
                       }
                       auto r = hm_.GuessWord(p["word"].value<std::string>().c_str());
                       TouchLocked();
@@ -2401,20 +3025,53 @@ jobs:
                   });
 
               mcp.AddTool("self.snake.start",
-                  "Start the Snake game on the device screen. The person plays with the buttons: volume-up turns left, "
-                  "volume-down turns right, talk button pauses or restarts. The sleep button exits. "
-                  "Tell the person these controls in one short sentence.",
+                  "Start the Snake game on the device screen. The person plays with the buttons: the four direction buttons "
+                  "(or volume-up = turn left, volume-down = turn right), the action button pauses or restarts, the sleep button goes back. "
+                  "Tell the person the controls in one short sentence.",
                   PropertyList(),
                   [this](const PropertyList&) -> ReturnValue {
                       std::lock_guard<std::mutex> lock(mutex_);
-                      sn_.Reset(rng_);
-                      sn_paused_manual_ = false;
-                      sn_paused_ext_ = false;
-                      sn_next_step_ms_ = NowMs() + 800;
-                      ShowLocked(Mode::kSnake);
+                      StartSnakeLocked();
+                      from_room_ = false;
                       cJSON* o = cJSON_CreateObject();
                       cJSON_AddBoolToObject(o, "success", true);
-                      cJSON_AddStringToObject(o, "controls", "volume naik = belok kiri, volume turun = belok kanan, tombol bicara = jeda atau ulang, tombol tidur = keluar");
+                      cJSON_AddStringToObject(o, "controls", "tombol arah = belok, tombol aksi = jeda atau ulang, tombol tidur = keluar");
+                      return Json(o);
+                  });
+
+              AddGameTool("self.sokoban.start",
+                  "Start the Sokoban box-pushing puzzle on the device screen (6 levels, continues where the person stopped). "
+                  "Use for 'main sokoban', 'dorong kotak'.",
+                  fun::kGSokoban, "tombol arah = jalan dan dorong kotak, aksi 1 = urungkan langkah, aksi 2 = ulang level, tombol tidur = keluar");
+              AddGameTool("self.flappy.start",
+                  "Start the Flappy Birb game (a bird flying between green pipes) on the device screen. Use for 'main flappy bird', 'burung terbang'.",
+                  fun::kGFlappy, "tombol aksi = kepak sayap, tombol tidur = keluar");
+              AddGameTool("self.stack.start",
+                  "Start the Stack Tower game (stack sliding blocks as high as possible) on the device screen. Use for 'main stack tower', 'susun menara'.",
+                  fun::kGStack, "tombol aksi = jatuhkan blok, tombol tidur = keluar");
+              AddGameTool("self.dino.start",
+                  "Start the Dino Run game (a running dinosaur jumping over cacti) on the device screen. Use for 'main dino', 'dino lari'.",
+                  fun::kGDino, "tombol atas atau aksi 1 = loncat, tombol bawah atau aksi 2 = tunduk, tombol tidur = keluar");
+              AddGameTool("self.racing.start",
+                  "Start the Nitro Racing car game on the device screen (dodge traffic, collect nitro cans). Use for 'main balap', 'cari racing nitro', 'balapan'.",
+                  fun::kGRacing, "tombol kiri dan kanan = pindah lajur, aksi 1 = nitro, aksi 2 = rem, tombol tidur = keluar");
+
+              mcp.AddTool("self.game.room",
+                  "Open the Game Room: a menu on the device screen listing all games (hangman, snake, sokoban, flappy birb, "
+                  "stack tower, dino run, nitro racing, dice, coin and hourglass). The person picks one with the direction buttons "
+                  "and the action button. Use for 'game room', 'ruang game', 'ada game apa saja', 'daftar game'. "
+                  "Also tell the person the list of games in one short sentence.",
+                  PropertyList(),
+                  [this](const PropertyList&) -> ReturnValue {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      OpenRoomLocked();
+                      cJSON* o = cJSON_CreateObject();
+                      cJSON_AddBoolToObject(o, "success", true);
+                      cJSON* arr = cJSON_AddArrayToObject(o, "games");
+                      for (int i = 0; i < fun::kGameCount; i++) {
+                          cJSON_AddItemToArray(arr, cJSON_CreateString(fun::kGameNames[i]));
+                      }
+                      cJSON_AddStringToObject(o, "controls", "tombol arah = pilih, tombol aksi = main, tombol tidur = keluar");
                       return Json(o);
                   });
 
@@ -2428,26 +3085,15 @@ jobs:
                   }),
                   [this](const PropertyList& p) -> ReturnValue {
                       std::lock_guard<std::mutex> lock(mutex_);
-                      dice_sides_ = p["sides"].value<int>();
-                      dice_count_ = p["count"].value<int>();
-                      if (dice_sides_ < 2) dice_sides_ = 2;
-                      if (dice_sides_ > 100) dice_sides_ = 100;
-                      if (dice_count_ < 1) dice_count_ = 1;
-                      if (dice_count_ > 3) dice_count_ = 3;
+                      StartDiceLocked(p["sides"].value<int>(), p["count"].value<int>());
+                      from_room_ = false;
                       cJSON* o = cJSON_CreateObject();
                       cJSON* arr = cJSON_AddArrayToObject(o, "values");
                       int total = 0;
-                      for (int i = 0; i < 3; i++) {
-                          dice_vals_[i] = 1 + rng_.Range(dice_sides_);
-                          dice_shown_[i] = dice_vals_[i];
-                          if (i < dice_count_) {
-                              total += dice_vals_[i];
-                              cJSON_AddItemToArray(arr, cJSON_CreateNumber(dice_vals_[i]));
-                          }
+                      for (int i = 0; i < dice_count_; i++) {
+                          total += dice_vals_[i];
+                          cJSON_AddItemToArray(arr, cJSON_CreateNumber(dice_vals_[i]));
                       }
-                      dice_start_ms_ = NowMs();
-                      dice_shake_ms_ = 0;
-                      ShowLocked(Mode::kDice);
                       cJSON_AddBoolToObject(o, "success", true);
                       cJSON_AddNumberToObject(o, "sides", dice_sides_);
                       cJSON_AddNumberToObject(o, "total", total);
@@ -2460,10 +3106,8 @@ jobs:
                   PropertyList(),
                   [this](const PropertyList&) -> ReturnValue {
                       std::lock_guard<std::mutex> lock(mutex_);
-                      bool angka = rng_.Range(2) == 0;
-                      coin_flips_ = 6 + (angka ? 0 : 1) + 2 * rng_.Range(2);
-                      coin_start_ms_ = NowMs();
-                      ShowLocked(Mode::kCoin);
+                      bool angka = StartCoinLocked();
+                      from_room_ = false;
                       cJSON* o = cJSON_CreateObject();
                       cJSON_AddBoolToObject(o, "success", true);
                       cJSON_AddStringToObject(o, "result", angka ? "ANGKA" : "GAMBAR");
@@ -2485,28 +3129,19 @@ jobs:
                       if (total <= 0) {
                           return Fail("Waktunya harus lebih dari nol.");
                       }
-                      if (total > 3600) {
-                          total = 3600;
-                      }
                       std::string label = p["label"].value<std::string>();
                       std::lock_guard<std::mutex> lock(mutex_);
-                      char clean[24];
-                      saver::Sanitize(label.c_str(), clean, sizeof(clean));
-                      strncpy(hg_label_, clean, sizeof(hg_label_) - 1);
-                      hg_label_[20] = 0;  // maksimal 20 huruf agar muat di layar
-                      hg_total_ms_ = (int64_t)total * 1000;
-                      hg_start_ms_ = NowMs();
-                      hg_finished_ = false;
-                      ShowLocked(Mode::kHourglass);
+                      StartHourglassLocked(total, label.c_str());
+                      from_room_ = false;
                       cJSON* o = cJSON_CreateObject();
                       cJSON_AddBoolToObject(o, "success", true);
-                      cJSON_AddNumberToObject(o, "seconds", total);
+                      cJSON_AddNumberToObject(o, "seconds", total > 3600 ? 3600 : total);
                       return Json(o);
                   });
 
               mcp.AddTool("self.fun.close",
-                  "Close the game or entertainment screen that is currently shown (hangman, snake, dice, coin or hourglass) "
-                  "and go back to the normal screen. Use for 'keluar', 'tutup game' or 'sudah selesai main'.",
+                  "Close the game or entertainment screen that is currently shown (Game Room, hangman, snake, sokoban, flappy, stack, dino, racing, "
+                  "dice, coin or hourglass) and go back to the normal screen. Use for 'keluar', 'tutup game' or 'sudah selesai main'.",
                   PropertyList(),
                   [this](const PropertyList&) -> ReturnValue {
                       std::lock_guard<std::mutex> lock(mutex_);
@@ -2521,6 +3156,2266 @@ jobs:
                   });
           }
           CPP8
+          cat > main/boards/bread-compact-wifi-lcd/wajah_render.h <<'CPP9'
+          #pragma once
+
+          // Wajah karakter Tiara bergaya pixel-art retro: rambut bob biru tua, mata hijau,
+          // jaket neon hijau, jepit sirkuit. 21 emosi XiaoZhi, kedip, dan mulut yang
+          // mengikuti kerasnya suara (lip-sync). Murni C++ agar bisa diuji di komputer.
+
+          #include <cmath>
+          #include <cstdint>
+          #include <cstring>
+
+          #include "hiburan_core.h"
+
+          namespace face {
+
+          using fun::Canvas;
+          using fun::Circle;
+          using fun::DrawHeart;
+          using fun::Ellipse;
+          using fun::Line;
+          using fun::Rgb;
+
+          static const int W = 88;
+          static const int H = 80;
+
+          enum Eye { E_OPEN, E_HAPPY, E_CLOSED, E_WIDE, E_SMALL, E_HEART, E_WINK, E_HALF, E_SHADES, E_SAD, E_ANGRY, E_CRY, E_DIZZY, E_SIDE };
+          enum Mouth { M_SMILE, M_FLAT, M_FROWN, M_O, M_LAUGH, M_KISS, M_SMIRK, M_TONGUE, M_WAVY, M_SMALLO, M_GRIN };
+          enum Extra { X_NONE, X_TEAR, X_SWEAT, X_ZZZ, X_DOTS, X_HEARTS, X_ANGER, X_SPARK, X_SHOCK, X_JOY };
+
+          struct Emo {
+              const char* name;
+              uint8_t eye, mouth, extra;
+              int8_t brow_l, brow_r;  // geser alis: negatif = naik
+              int8_t tilt_l, tilt_r;  // kemiringan alis: positif = ujung dalam turun (marah)
+              bool blush;
+          };
+
+          static const int kEmoCount = 21;
+          static const Emo kEmo[kEmoCount] = {
+              {"neutral", E_OPEN, M_SMILE, X_NONE, 0, 0, 0, 0, false},
+              {"happy", E_HAPPY, M_GRIN, X_NONE, -1, -1, 0, 0, true},
+              {"laughing", E_HAPPY, M_LAUGH, X_JOY, -2, -2, 0, 0, true},
+              {"funny", E_WINK, M_TONGUE, X_NONE, -1, 0, 0, 0, true},
+              {"sad", E_SAD, M_FROWN, X_NONE, 1, 1, -3, -3, false},
+              {"angry", E_ANGRY, M_FLAT, X_ANGER, 1, 1, 3, 3, false},
+              {"crying", E_CRY, M_O, X_TEAR, 1, 1, -3, -3, true},
+              {"loving", E_HEART, M_SMILE, X_HEARTS, -1, -1, 0, 0, true},
+              {"embarrassed", E_SIDE, M_WAVY, X_SWEAT, 0, 0, -1, -1, true},
+              {"surprised", E_WIDE, M_SMALLO, X_NONE, -4, -4, 0, 0, false},
+              {"shocked", E_SMALL, M_O, X_SHOCK, -4, -4, 0, 0, false},
+              {"thinking", E_SIDE, M_FLAT, X_DOTS, -3, 0, 0, 0, false},
+              {"winking", E_WINK, M_SMIRK, X_NONE, -1, 0, 0, 0, true},
+              {"cool", E_SHADES, M_SMIRK, X_SPARK, -1, -1, 0, 0, false},
+              {"relaxed", E_CLOSED, M_SMILE, X_NONE, 0, 0, 0, 0, true},
+              {"delicious", E_HAPPY, M_TONGUE, X_SPARK, -1, -1, 0, 0, true},
+              {"kissy", E_WINK, M_KISS, X_HEARTS, -1, 0, 0, 0, true},
+              {"confident", E_HALF, M_SMIRK, X_SPARK, 0, 0, 1, 1, false},
+              {"sleepy", E_CLOSED, M_FLAT, X_ZZZ, 1, 1, -1, -1, false},
+              {"silly", E_DIZZY, M_TONGUE, X_NONE, -2, 1, 0, 0, true},
+              {"confused", E_DIZZY, M_WAVY, X_DOTS, -2, 1, -1, 1, false},
+          };
+
+          inline int FindEmotion(const char* name) {
+              if (name != nullptr) {
+                  for (int i = 0; i < kEmoCount; i++)
+                      if (strcmp(name, kEmo[i].name) == 0) return i;
+              }
+              return 0;
+          }
+
+          // ------------------------------------------------------------- palet
+
+          static inline uint16_t cHair() { return Rgb(0x1E, 0x2E, 0x78); }
+          static inline uint16_t cHairD() { return Rgb(0x10, 0x18, 0x48); }
+          static inline uint16_t cHairL() { return Rgb(0x4A, 0x6A, 0xD0); }
+          static inline uint16_t cSkin() { return Rgb(0xFF, 0xDC, 0xC4); }
+          static inline uint16_t cSkinD() { return Rgb(0xEE, 0xB4, 0x98); }
+          static inline uint16_t cOutline() { return Rgb(0xB0, 0x6E, 0x5E); }
+          static inline uint16_t cInk() { return Rgb(0x14, 0x1A, 0x3C); }
+          static inline uint16_t cIris() { return Rgb(0x2E, 0xE0, 0x78); }
+          static inline uint16_t cIrisD() { return Rgb(0x0E, 0x84, 0x4A); }
+          static inline uint16_t cWhite() { return Rgb(0xFF, 0xFF, 0xFF); }
+          static inline uint16_t cJacket() { return Rgb(0x0A, 0x8F, 0x55); }
+          static inline uint16_t cJacketL() { return Rgb(0x3C, 0xFF, 0x9A); }
+          static inline uint16_t cJacketD() { return Rgb(0x06, 0x50, 0x30); }
+          static inline uint16_t cBlush() { return Rgb(0xFF, 0x8A, 0xA0); }
+          static inline uint16_t cMouthIn() { return Rgb(0x7A, 0x1E, 0x32); }
+          static inline uint16_t cLip() { return Rgb(0xC8, 0x44, 0x58); }
+          static inline uint16_t cTongue() { return Rgb(0xFF, 0x70, 0x90); }
+          static inline uint16_t cTear() { return Rgb(0x8A, 0xD8, 0xFF); }
+          static inline uint16_t cRed() { return Rgb(0xFF, 0x3A, 0x5A); }
+          static inline uint16_t cAmber() { return Rgb(0xFF, 0xB0, 0x00); }
+          static inline uint16_t cCyan() { return Rgb(0x5A, 0xE0, 0xFF); }
+
+          // ------------------------------------------------------------- bagian wajah
+
+          inline void DrawBackground(Canvas& cv, uint16_t* buf) {
+              for (int y = 0; y < H; y++)
+                  for (int x = 0; x < W; x++) buf[y * W + x] = (y & 1) ? Rgb(0x0B, 0x10, 0x26) : Rgb(0x0E, 0x16, 0x32);
+              for (int y = 4; y < H; y += 8)
+                  for (int x = 4; x < W; x += 8) cv.Px(x, y, Rgb(0x22, 0x3C, 0x70));
+              cv.Rect(0, 0, W, 1, Rgb(0x3C, 0xFF, 0x9A));
+              cv.Rect(0, H - 1, W, 1, Rgb(0x3C, 0xFF, 0x9A));
+              cv.Rect(0, 0, 1, H, Rgb(0x3C, 0xFF, 0x9A));
+              cv.Rect(W - 1, 0, 1, H, Rgb(0x3C, 0xFF, 0x9A));
+          }
+
+          inline void DrawBody(Canvas& cv, int bob) {
+              // leher
+              cv.Rect(38, 56 + bob, 12, 14, cSkinD());
+              cv.Rect(38, 56 + bob, 12, 3, Rgb(0xD8, 0xA0, 0x88));
+              // jaket neon
+              Ellipse(cv, 44, 86, 40, 24, cJacketD());
+              Ellipse(cv, 44, 87, 38, 23, cJacket());
+              // kerah
+              for (int i = 0; i < 9; i++) {
+                  cv.Rect(33 + i, 66 + i / 2, 1, 14 - i / 2, cJacketL());
+                  cv.Rect(54 - i, 66 + i / 2, 1, 14 - i / 2, cJacketL());
+              }
+              cv.Rect(38, 66, 12, 2, cSkinD());
+              Line(cv, 42, 68, 36, 80, 1, cJacketD());
+              Line(cv, 46, 68, 52, 80, 1, cJacketD());
+              // jalur sirkuit
+              cv.Rect(14, 72, 12, 1, cJacketL());
+              cv.Rect(26, 72, 1, 4, cJacketL());
+              cv.Rect(26, 75, 5, 1, cJacketL());
+              cv.Px(14, 72, cWhite());
+              cv.Rect(62, 73, 10, 1, cJacketL());
+              cv.Rect(62, 73, 1, 5, cJacketL());
+              cv.Px(72, 73, cWhite());
+          }
+
+          inline void DrawHairBack(Canvas& cv, int bob) {
+              Ellipse(cv, 44, 34 + bob, 31, 32, cHairD());
+              Ellipse(cv, 44, 34 + bob, 29, 30, cHair());
+              // kilau rambut
+              cv.Rect(24, 10 + bob, 14, 1, cHairL());
+              cv.Rect(30, 8 + bob, 10, 1, cHairL());
+          }
+
+          inline void DrawFace(Canvas& cv, int bob) {
+              Ellipse(cv, 44, 37 + bob, 22, 24, cOutline());
+              Ellipse(cv, 44, 47 + bob, 20, 18, cOutline());
+              Ellipse(cv, 44, 37 + bob, 21, 23, cSkin());
+              Ellipse(cv, 44, 47 + bob, 19, 17, cSkin());
+              Ellipse(cv, 44, 59 + bob, 9, 2, cSkinD());
+              // hidung
+              cv.Rect(43, 47 + bob, 2, 1, cSkinD());
+          }
+
+          inline void DrawHairFront(Canvas& cv, int bob) {
+              // sisi bob
+              for (int side = 0; side < 2; side++) {
+                  int x = side == 0 ? 13 : 63;
+                  cv.Rect(x, 30 + bob, 12, 30, cHair());
+                  cv.Rect(x + 1, 60 + bob, 10, 3, cHair());
+                  cv.Rect(x + 3, 63 + bob, 6, 1, cHair());
+                  cv.Rect(side == 0 ? x : x + 11, 30 + bob, 1, 33, cHairD());
+                  cv.Rect(side == 0 ? x + 3 : x + 8, 38 + bob, 1, 14, cHairL());
+              }
+              // poni
+              static const int len[15] = {17, 15, 12, 10, 9, 11, 13, 15, 14, 12, 10, 9, 10, 12, 15};
+              for (int i = 0; i < 15; i++) {
+                  int x = 23 + i * 3;
+                  cv.Rect(x, 8 + bob, 3, len[i], cHair());
+                  cv.Rect(x, 8 + bob + len[i] - 1, 3, 1, cHairD());
+              }
+              cv.Rect(30, 12 + bob, 1, 6, cHairL());
+              cv.Rect(52, 13 + bob, 1, 5, cHairL());
+              // jepit sirkuit
+              cv.Rect(24, 22 + bob, 10, 4, cJacketD());
+              cv.Rect(25, 23 + bob, 8, 2, cJacketL());
+              cv.Px(26, 23 + bob, cInk());
+              cv.Px(31, 24 + bob, cInk());
+              cv.Rect(22, 24 + bob, 2, 1, cJacketL());
+              cv.Px(21, 24 + bob, cWhite());
+          }
+
+          inline void DrawEyeOpen(Canvas& cv, int cx, int cy, int rx, int ry, int ix, int iy, int irx, int iry, bool big_shine) {
+              Ellipse(cv, cx, cy, rx + 1, ry + 1, cInk());
+              Ellipse(cv, cx, cy, rx, ry, cWhite());
+              Ellipse(cv, cx + ix, cy + iy, irx, iry, cIrisD());
+              Ellipse(cv, cx + ix, cy + iy + 1, irx - 1, iry - 1, cIris());
+              Ellipse(cv, cx + ix, cy + iy, irx > 3 ? 2 : 1, iry > 3 ? 3 : 2, cInk());
+              cv.Rect(cx + ix - 2, cy + iy - 3, 2, 2, cWhite());
+              if (big_shine) cv.Rect(cx + ix + 1, cy + iy + 1, 2, 2, cWhite());
+              else cv.Px(cx + ix + 2, cy + iy + 2, cWhite());
+              // bulu mata atas
+              cv.Rect(cx - rx - 1, cy - ry - 1, rx * 2 + 3, 2, cInk());
+          }
+
+          inline void DrawArch(Canvas& cv, int cx, int cy, int half, int h, bool up) {
+              for (int i = -half; i <= half; i++) {
+                  int off = (int)(h * (1.0 - (double)(i * i) / (double)(half * half)));
+                  int y = up ? cy - off : cy + off;
+                  cv.Rect(cx + i, y, 1, 2, cInk());
+              }
+          }
+
+          inline void DrawEye(Canvas& cv, int type, int cx, int cy, int side, bool blink) {
+              if (blink && type != E_SHADES && type != E_HEART && type != E_HAPPY && type != E_CLOSED && type != E_CRY) {
+                  cv.Rect(cx - 6, cy + 1, 13, 2, cInk());
+                  return;
+              }
+              switch (type) {
+                  case E_OPEN:
+                      DrawEyeOpen(cv, cx, cy, 6, 7, 0, 1, 4, 5, false);
+                      break;
+                  case E_HAPPY:
+                      DrawArch(cv, cx, cy + 2, 6, 4, true);
+                      break;
+                  case E_CLOSED:
+                      DrawArch(cv, cx, cy, 6, 2, false);
+                      break;
+                  case E_WIDE:
+                      DrawEyeOpen(cv, cx, cy, 7, 9, 0, 0, 4, 5, true);
+                      break;
+                  case E_SMALL:
+                      Ellipse(cv, cx, cy, 8, 9, cInk());
+                      Ellipse(cv, cx, cy, 7, 8, cWhite());
+                      cv.Rect(cx - 1, cy - 1, 3, 3, cInk());
+                      cv.Px(cx - 1, cy - 1, cWhite());
+                      break;
+                  case E_HEART:
+                      DrawHeart(cv, cx - 7, cy - 5, 2, cRed());
+                      cv.Rect(cx - 5, cy - 3, 2, 2, Rgb(0xFF, 0xC0, 0xD0));
+                      break;
+                  case E_WINK:
+                      if (side < 0) DrawEyeOpen(cv, cx, cy, 6, 7, 0, 1, 4, 5, false);
+                      else DrawArch(cv, cx, cy + 2, 6, 4, true);
+                      break;
+                  case E_HALF:
+                      DrawEyeOpen(cv, cx, cy, 6, 7, 0, 2, 4, 5, false);
+                      cv.Rect(cx - 8, cy - 9, 17, 9, cSkin());
+                      cv.Rect(cx - 7, cy - 1, 15, 2, cInk());
+                      break;
+                  case E_SHADES:
+                      cv.Rect(cx - 8, cy - 5, 17, 9, cInk());
+                      cv.Rect(cx - 7, cy - 4, 6, 1, Rgb(0x5A, 0x8A, 0xFF));
+                      cv.Rect(cx - 5, cy - 2, 3, 1, Rgb(0x5A, 0x8A, 0xFF));
+                      if (side < 0) cv.Rect(cx + 8, cy - 4, 5, 2, cInk());
+                      else cv.Rect(cx - 12, cy - 4, 5, 2, cInk());
+                      break;
+                  case E_SAD:
+                      DrawEyeOpen(cv, cx, cy, 6, 7, 0, 2, 5, 5, true);
+                      cv.Rect(cx - 5, cy + 5, 11, 1, cTear());
+                      break;
+                  case E_ANGRY: {
+                      DrawEyeOpen(cv, cx, cy, 6, 7, 0, 2, 4, 5, false);
+                      for (int i = -8; i <= 8; i++) {
+                          int inner = side < 0 ? i : -i;  // positif = dekat hidung
+                          int cut = (inner + 8) * 5 / 16;
+                          cv.Rect(cx + i, cy - 10, 1, 4 + cut, cSkin());
+                          cv.Rect(cx + i, cy - 6 + cut, 1, 2, cInk());
+                      }
+                      break;
+                  }
+                  case E_CRY:
+                      DrawArch(cv, cx, cy, 6, 2, false);
+                      break;
+                  case E_DIZZY:
+                      if (side < 0) {
+                          DrawEyeOpen(cv, cx, cy, 7, 8, 1, 0, 4, 5, true);
+                      } else {
+                          DrawEyeOpen(cv, cx, cy + 1, 5, 5, -1, 0, 3, 3, false);
+                      }
+                      break;
+                  case E_SIDE:
+                      DrawEyeOpen(cv, cx, cy, 6, 7, 2, -2, 4, 5, false);
+                      break;
+                  default:
+                      break;
+              }
+          }
+
+          inline void DrawBrow(Canvas& cv, int cx, int y, int tilt, int side) {
+              for (int i = -6; i <= 6; i++) {
+                  double inner = side < 0 ? (i + 6) / 12.0 : (6 - i) / 12.0;
+                  int yy = y + (int)(tilt * inner);
+                  cv.Rect(cx + i, yy, 1, 2, cHairD());
+              }
+          }
+
+          inline void DrawMouthBase(Canvas& cv, int m, int my) {
+              const uint16_t c = cLip();
+              switch (m) {
+                  case M_SMILE:
+                      for (int i = -5; i <= 5; i++)
+                          cv.Rect(44 + i, my - 1 + (int)(2.5 * (1.0 - (double)(i * i) / 25.0)), 1, 2, c);
+                      break;
+                  case M_GRIN:
+                      Ellipse(cv, 44, my - 1, 8, 5, cMouthIn());
+                      cv.Rect(36, my - 6, 17, 6, cSkin());
+                      cv.Rect(36, my - 1, 17, 1, cMouthIn());
+                      cv.Rect(37, my, 15, 2, cWhite());
+                      for (int i = -7; i <= 7; i++) cv.Rect(44 + i, my - 2 + (int)(2.0 * (1.0 - (double)(i * i) / 49.0)) + 4, 1, 1, c);
+                      cv.Rect(35, my - 2, 2, 2, c);
+                      cv.Rect(52, my - 2, 2, 2, c);
+                      break;
+                  case M_LAUGH:
+                      Ellipse(cv, 44, my, 9, 7, cMouthIn());
+                      cv.Rect(34, my - 8, 21, 7, cSkin());
+                      cv.Rect(35, my - 1, 19, 3, cWhite());
+                      Ellipse(cv, 44, my + 5, 5, 2, cTongue());
+                      cv.Rect(34, my - 2, 1, 2, c);
+                      cv.Rect(54, my - 2, 1, 2, c);
+                      break;
+                  case M_FLAT:
+                      cv.Rect(40, my + 1, 9, 2, c);
+                      break;
+                  case M_FROWN:
+                      for (int i = -5; i <= 5; i++)
+                          cv.Rect(44 + i, my + 3 - (int)(2.5 * (1.0 - (double)(i * i) / 25.0)), 1, 2, c);
+                      break;
+                  case M_O:
+                      Ellipse(cv, 44, my + 1, 4, 5, c);
+                      Ellipse(cv, 44, my + 1, 3, 4, cMouthIn());
+                      break;
+                  case M_SMALLO:
+                      Ellipse(cv, 44, my + 1, 3, 3, c);
+                      Ellipse(cv, 44, my + 1, 2, 2, cMouthIn());
+                      break;
+                  case M_KISS:
+                      Ellipse(cv, 46, my + 1, 3, 3, c);
+                      Ellipse(cv, 46, my + 1, 1, 1, cMouthIn());
+                      break;
+                  case M_SMIRK:
+                      for (int i = -4; i <= 6; i++) {
+                          int rise = i > 2 ? i - 2 : 0;
+                          if (rise > 3) rise = 3;
+                          cv.Rect(43 + i, my + 2 - rise, 1, 2, c);
+                      }
+                      break;
+                  case M_TONGUE:
+                      Ellipse(cv, 44, my, 6, 4, cMouthIn());
+                      cv.Rect(37, my - 6, 15, 5, cSkin());
+                      cv.Rect(38, my - 1, 13, 2, cWhite());
+                      Ellipse(cv, 45, my + 4, 3, 4, cTongue());
+                      cv.Rect(45, my + 3, 1, 4, Rgb(0xD0, 0x40, 0x68));
+                      break;
+                  case M_WAVY:
+                      for (int i = -6; i <= 6; i++) cv.Rect(44 + i, my + 1 + (int)std::lround(1.6 * std::sin(i * 0.95)), 1, 2, c);
+                      break;
+                  default:
+                      break;
+              }
+          }
+
+          // level 0..100
+          inline void DrawMouthSpeaking(Canvas& cv, int m, int my, int level) {
+              int ry = 1 + level * 7 / 100;
+              int rx = 4 + level * 3 / 100;
+              if (m == M_LAUGH || m == M_GRIN) rx += 2;
+              if (m == M_SMALLO || m == M_KISS) rx -= 1;
+              Ellipse(cv, 44, my + 1, rx + 1, ry + 1, cLip());
+              Ellipse(cv, 44, my + 1, rx, ry, cMouthIn());
+              if (ry >= 3) {
+                  cv.Rect(44 - rx + 1, my + 1 - ry + 1, rx * 2 - 1, 1, cWhite());
+                  Ellipse(cv, 44, my + 1 + ry - 1, rx - 2 > 1 ? rx - 2 : 1, ry / 3 + 1, cTongue());
+              }
+          }
+
+          inline void DrawExtra(Canvas& cv, int x, int t_ms) {
+              switch (x) {
+                  case X_TEAR:
+                      for (int side = 0; side < 2; side++) {
+                          int cx = side == 0 ? 32 : 56;
+                          int drip = (t_ms / 90) % 6;
+                          cv.Rect(cx, 45, 3, 12 + drip / 2, cTear());
+                          cv.Rect(cx, 45, 1, 12 + drip / 2, cWhite());
+                      }
+                      break;
+                  case X_JOY:
+                      Ellipse(cv, 22, 40, 1, 2, cTear());
+                      Ellipse(cv, 66, 40, 1, 2, cTear());
+                      Ellipse(cv, 20, 46, 1, 1, cTear());
+                      Ellipse(cv, 68, 46, 1, 1, cTear());
+                      break;
+                  case X_SWEAT:
+                      Ellipse(cv, 68, 26, 3, 4, cTear());
+                      cv.Rect(68, 19, 1, 3, cTear());
+                      cv.Rect(66, 25, 1, 2, cWhite());
+                      break;
+                  case X_ZZZ: {
+                      bool a = (t_ms / 600) & 1;
+                      fun::DrawText(cv, "Z", 66, a ? 18 : 20, 2, cCyan());
+                      fun::DrawText(cv, "Z", 75, a ? 8 : 10, 1, cCyan());
+                      break;
+                  }
+                  case X_DOTS: {
+                      int n = 1 + (t_ms / 400) % 3;
+                      for (int i = 0; i < n; i++) cv.Rect(62 + i * 6, 14, 3, 3, cAmber());
+                      break;
+                  }
+                  case X_HEARTS: {
+                      int f = (t_ms / 300) % 4;
+                      DrawHeart(cv, 64, 18 - f, 1, cRed());
+                      DrawHeart(cv, 73, 10 - f / 2, 1, Rgb(0xFF, 0x6E, 0xC7));
+                      break;
+                  }
+                  case X_ANGER:
+                      Line(cv, 65, 10, 73, 18, 2, cRed());
+                      Line(cv, 73, 10, 65, 18, 2, cRed());
+                      Line(cv, 64, 14, 74, 14, 1, Rgb(0xFF, 0x90, 0xA0));
+                      break;
+                  case X_SPARK: {
+                      bool a = (t_ms / 500) & 1;
+                      int cx = 70, cy = 14;
+                      int r = a ? 6 : 4;
+                      cv.Rect(cx, cy - r, 1, r * 2 + 1, cWhite());
+                      cv.Rect(cx - r, cy, r * 2 + 1, 1, cWhite());
+                      cv.Rect(cx - 1, cy - 1, 3, 3, cAmber());
+                      break;
+                  }
+                  case X_SHOCK:
+                      Ellipse(cv, 15, 30, 2, 3, cTear());
+                      Ellipse(cv, 73, 30, 2, 3, cTear());
+                      cv.Rect(14, 24, 1, 2, cTear());
+                      cv.Rect(72, 24, 1, 2, cTear());
+                      break;
+                  default:
+                      break;
+              }
+          }
+
+          // emo: indeks emosi; mouth_level 0..100 (0 = diam); blink; bob: geser kepala (0 atau 1)
+          inline void RenderFace(uint16_t* buf, int emo, int mouth_level, bool blink, int bob, int t_ms) {
+              if (emo < 0 || emo >= kEmoCount) emo = 0;
+              const Emo& e = kEmo[emo];
+              Canvas cv(buf, W, H, 0, 0);
+              DrawBackground(cv, buf);
+              DrawHairBack(cv, bob);
+              DrawBody(cv, bob);
+              DrawFace(cv, bob);
+              DrawHairFront(cv, bob);
+
+              if (e.blush) {
+                  Ellipse(cv, 29, 50 + bob, 4, 2, cBlush());
+                  Ellipse(cv, 59, 50 + bob, 4, 2, cBlush());
+              }
+              if (e.eye == E_SHADES) cv.Rect(41, 37 + bob, 6, 2, cInk());
+              DrawEye(cv, e.eye, 34, 40 + bob, -1, blink);
+              DrawEye(cv, e.eye, 54, 40 + bob, +1, blink);
+              DrawBrow(cv, 34, 29 + e.brow_l + bob, e.tilt_l, -1);
+              DrawBrow(cv, 54, 29 + e.brow_r + bob, e.tilt_r, +1);
+              const int my = 54 + bob;
+              if (mouth_level >= 8) DrawMouthSpeaking(cv, e.mouth, my, mouth_level);
+              else DrawMouthBase(cv, e.mouth, my);
+              DrawExtra(cv, e.extra, t_ms);
+          }
+
+          }  // namespace face
+          CPP9
+          cat > main/boards/bread-compact-wifi-lcd/wajah.h <<'CPP10'
+          #pragma once
+
+          #include <atomic>
+          #include <cstdint>
+
+          #include <lvgl.h>
+
+          #include "display/display.h"
+          #include "wajah_render.h"
+
+          // Wajah karakter Tiara di layar: ekspresi mengikuti emosi XiaoZhi dan mulut
+          // mengikuti kerasnya suara yang keluar dari speaker.
+          class Wajah {
+          public:
+              explicit Wajah(Display* display);
+
+              // Dipanggil dari Display::SetEmotion (boleh dari task mana pun).
+              static void SetEmosi(const char* nama);
+              // Dipanggil dari codec setiap ada suara keluar ke speaker.
+              static void MasukSuara(const int16_t* data, int samples);
+
+          private:
+              static void TaskEntry(void* arg);
+              void Loop();
+              bool EnsureUi();
+
+              static inline std::atomic<int> emosi_{0};
+              static inline std::atomic<int> puncak_{0};
+
+              Display* display_;
+              lv_obj_t* img_ = nullptr;
+              lv_image_dsc_t dsc_ = {};
+              uint8_t* buf_ = nullptr;
+              bool tampil_ = false;
+          };
+          CPP10
+          cat > main/boards/bread-compact-wifi-lcd/wajah.cc <<'CPP11'
+          #include "wajah.h"
+
+          #include "application.h"
+
+          #include <esp_heap_caps.h>
+          #include <esp_log.h>
+          #include <esp_timer.h>
+          #include <freertos/FreeRTOS.h>
+          #include <freertos/task.h>
+
+          #include <cstdlib>
+          #include <cstring>
+
+          #define TAG "Wajah"
+
+          static int64_t NowMs() {
+              return esp_timer_get_time() / 1000;
+          }
+
+          Wajah::Wajah(Display* display) : display_(display) {
+              xTaskCreate(&Wajah::TaskEntry, "wajah", 6144, this, 1, nullptr);
+          }
+
+          void Wajah::TaskEntry(void* arg) {
+              static_cast<Wajah*>(arg)->Loop();
+              vTaskDelete(nullptr);
+          }
+
+          void Wajah::SetEmosi(const char* nama) {
+              if (nama == nullptr) {
+                  return;
+              }
+              for (int i = 0; i < face::kEmoCount; i++) {
+                  if (strcmp(nama, face::kEmo[i].name) == 0) {
+                      emosi_.store(i);
+                      return;
+                  }
+              }
+          }
+
+          void Wajah::MasukSuara(const int16_t* data, int samples) {
+              if (data == nullptr || samples <= 0) {
+                  return;
+              }
+              int sum = 0;
+              int n = 0;
+              for (int i = 0; i < samples; i += 4) {
+                  int v = data[i];
+                  sum += v < 0 ? -v : v;
+                  n++;
+              }
+              int rata = n > 0 ? sum / n : 0;
+              int lama = puncak_.load();
+              if (rata > lama) {
+                  puncak_.store(rata);
+              }
+          }
+
+          // display_ harus terkunci
+          bool Wajah::EnsureUi() {
+              if (img_ != nullptr) {
+                  return true;
+              }
+              lv_display_t* disp = lv_display_get_default();
+              if (disp == nullptr) {
+                  return false;
+              }
+              size_t bytes = (size_t)face::W * face::H * 2;
+              buf_ = (uint8_t*)heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+              if (buf_ == nullptr) {
+                  buf_ = (uint8_t*)heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_8BIT);
+              }
+              if (buf_ == nullptr) {
+                  ESP_LOGE(TAG, "Memori untuk wajah tidak cukup");
+                  return false;
+              }
+              memset(buf_, 0, bytes);
+
+              memset(&dsc_, 0, sizeof(dsc_));
+              dsc_.header.magic = LV_IMAGE_HEADER_MAGIC;
+              dsc_.header.cf = LV_COLOR_FORMAT_RGB565;
+              dsc_.header.w = face::W;
+              dsc_.header.h = face::H;
+              dsc_.header.stride = face::W * 2;
+              dsc_.data_size = bytes;
+              dsc_.data = buf_;
+
+              int hor = lv_display_get_horizontal_resolution(disp);
+              img_ = lv_image_create(lv_layer_top());
+              lv_image_set_src(img_, &dsc_);
+              lv_obj_set_pos(img_, (hor - face::W) / 2, 21);
+              lv_obj_add_flag(img_, LV_OBJ_FLAG_HIDDEN);
+              return true;
+          }
+
+          void Wajah::Loop() {
+              int level = 0;       // 0..100, sudah dihaluskan
+              int64_t next_blink = NowMs() + 3000;
+              int64_t blink_until = 0;
+              int64_t last_render = 0;
+              int last_emo = -1, last_level = -1, last_bob = -1;
+              bool last_blink = false;
+
+              while (true) {
+                  vTaskDelay(pdMS_TO_TICKS(50));
+                  int64_t now = NowMs();
+
+                  auto state = Application::GetInstance().GetDeviceState();
+                  bool mau = state == kDeviceStateIdle || state == kDeviceStateConnecting ||
+                             state == kDeviceStateListening || state == kDeviceStateSpeaking;
+
+                  // Level suara: puncak sejak tick lalu -> 0..100, naik cepat dan turun pelan
+                  int p = puncak_.exchange(0);
+                  int target = (p - 350) * 100 / 5500;
+                  if (target < 0) target = 0;
+                  if (target > 100) target = 100;
+                  if (target > level) level = level + (target - level) * 7 / 10;
+                  else level = level * 55 / 100;
+                  int level_q = level < 12 ? 0 : (level / 14) * 14 + 8;
+                  if (level_q > 100) level_q = 100;
+
+                  if (now >= next_blink) {
+                      blink_until = now + 140;
+                      next_blink = now + 2600 + (int64_t)(esp_timer_get_time() % 2600);
+                  }
+                  bool blink = now < blink_until;
+                  int emo = emosi_.load();
+                  int bob = level_q > 40 ? (int)((now / 180) & 1) : 0;
+
+                  if (!mau) {
+                      if (tampil_) {
+                          DisplayLockGuard lock(display_);
+                          if (lock && img_ != nullptr) {
+                              lv_obj_add_flag(img_, LV_OBJ_FLAG_HIDDEN);
+                              tampil_ = false;
+                          }
+                      }
+                      continue;
+                  }
+
+                  bool berubah = emo != last_emo || level_q != last_level || blink != last_blink || bob != last_bob;
+                  if (!berubah && tampil_ && now - last_render < 300) {
+                      continue;
+                  }
+
+                  DisplayLockGuard lock(display_);
+                  if (!lock || !EnsureUi()) {
+                      continue;
+                  }
+                  face::RenderFace(reinterpret_cast<uint16_t*>(buf_), emo, level_q, blink, bob, (int)(now % 100000));
+                  lv_obj_invalidate(img_);
+                  if (!tampil_) {
+                      lv_obj_remove_flag(img_, LV_OBJ_FLAG_HIDDEN);
+                      lv_obj_move_to_index(img_, 0);  // di bawah layar saver, game, dan alarm
+                      tampil_ = true;
+                  }
+                  last_render = now;
+                  last_emo = emo;
+                  last_level = level_q;
+                  last_blink = blink;
+                  last_bob = bob;
+              }
+          }
+          CPP11
+          cat > main/boards/bread-compact-wifi-lcd/permainan.h <<'CPP12'
+          #pragma once
+
+          // Game retro piksel untuk Tiara: Sokoban, Flappy Birb, Stack Tower, Dino Run, Nitro Racing,
+          // ditambah tampilan Game Room (menu semua game). Murni C++ (tanpa ESP-IDF / LVGL)
+          // sehingga bisa diuji di komputer biasa.
+
+          #include <cmath>
+          #include <cstdint>
+          #include <cstdio>
+          #include <cstring>
+
+          #include "hiburan_core.h"
+
+          namespace fun {
+
+          enum class Key { kUp, kDown, kLeft, kRight, kAct };
+
+          // ---------------------------------------------------------------- bantuan gambar
+
+          inline uint16_t Hsv(int h, int s, int v) {  // h 0..359, s dan v 0..255
+              h %= 360;
+              if (h < 0) h += 360;
+              int region = h / 60, rem = (h % 60) * 255 / 60;
+              int p = v * (255 - s) / 255;
+              int q = v * (255 - s * rem / 255) / 255;
+              int t = v * (255 - s * (255 - rem) / 255) / 255;
+              int r, g, b;
+              switch (region) {
+                  case 0: r = v; g = t; b = p; break;
+                  case 1: r = q; g = v; b = p; break;
+                  case 2: r = p; g = v; b = t; break;
+                  case 3: r = p; g = q; b = v; break;
+                  case 4: r = t; g = p; b = v; break;
+                  default: r = v; g = p; b = q; break;
+              }
+              return Rgb((uint8_t)r, (uint8_t)g, (uint8_t)b);
+          }
+
+          // Gradasi vertikal untuk baris y0..y1-1
+          inline void VGrad(uint16_t* buf, int w, int h, int y0, int y1, int r1, int g1, int b1, int r2, int g2, int b2) {
+              if (y1 > h) y1 = h;
+              for (int y = y0; y < y1; y++) {
+                  int n = y1 - y0 > 1 ? y1 - y0 - 1 : 1;
+                  int t = y - y0;
+                  uint16_t c = Rgb((uint8_t)(r1 + (r2 - r1) * t / n), (uint8_t)(g1 + (g2 - g1) * t / n), (uint8_t)(b1 + (b2 - b1) * t / n));
+                  for (int x = 0; x < w; x++) buf[y * w + x] = c;
+              }
+          }
+
+          // Gambar seni piksel dari teks. map(ch) mengembalikan warna, 0 = transparan (huruf '.').
+          template <typename F>
+          inline void Art(Canvas& cv, const char* const* rows, int n, int x, int y, F map, bool flip = false) {
+              for (int r = 0; r < n; r++) {
+                  int len = (int)strlen(rows[r]);
+                  for (int k = 0; k < len; k++) {
+                      char ch = rows[r][flip ? len - 1 - k : k];
+                      if (ch == '.' || ch == ' ') continue;
+                      cv.Px(x + k, y + r, map(ch));
+                  }
+              }
+          }
+
+          inline void Hud(Canvas& cv, int W, const char* kiri, const char* kanan, uint16_t ck, uint16_t cr) {
+              cv.Rect(0, 0, W, 16, Rgb(0x0B, 0x10, 0x26));
+              cv.Rect(0, 15, W, 1, Rgb(0x2E, 0x4A, 0x9A));
+              DrawText(cv, kiri, 4, 4, 1, ck);
+              DrawText(cv, kanan, W - 4 - TextWidth(kanan, 1), 4, 1, cr);
+          }
+
+          // Papan pesan di tengah layar
+          inline void Banner(Canvas& cv, int W, int y, int h, uint16_t edge) {
+              int x = 10, w = W - 20;
+              cv.Rect(x, y, w, h, Rgb(0x0B, 0x10, 0x26));
+              cv.Rect(x, y, w, 2, edge);
+              cv.Rect(x, y + h - 2, w, 2, edge);
+          }
+
+          // ================================================================ SOKOBAN
+
+          // Level: '#' tembok, '.' tujuan, '$' kotak, '*' kotak di tujuan, '@' pemain, '+' pemain di tujuan.
+          static const char* const kSokL0[] = {"#######", "#     #", "# .$@ #", "#     #", "#######", nullptr};
+          static const char* const kSokL1[] = {"####", "# .#", "#  ###", "#*@  #", "#  $ #", "#  ###", "####", nullptr};
+          static const char* const kSokL2[] = {"######", "#    #", "# #@ #", "# $* #", "# .* #", "#    #", "######", nullptr};
+          static const char* const kSokL3[] = {"  ####", "###  ####", "#     $ #", "# #  #$ #", "# . .#@ #", "#########", nullptr};
+          static const char* const kSokL4[] = {"########", "#      #", "# .**$@#", "#      #", "#####  #", "    ####", nullptr};
+          static const char* const kSokL5[] = {"########", "#  ..  #", "# $$@$ #", "#  .   #", "########", nullptr};
+          static const char* const* const kSokLevels[] = {kSokL0, kSokL1, kSokL2, kSokL3, kSokL4, kSokL5};
+
+          struct Sokoban {
+              static const int kLevels = 6, MW = 9, MH = 10, TILE = 14, kHist = 640;
+              int level = 0, w = 0, h = 0;
+              uint8_t wall[MH][MW], goal[MH][MW], box[MH][MW], inside[MH][MW];
+              int px = 0, py = 0, moves = 0;
+              bool solved = false;
+              int face = 2;  // arah pandang
+              uint8_t hist[kHist];
+              int nh = 0;
+
+              void Load(int lv) {
+                  level = ((lv % kLevels) + kLevels) % kLevels;
+                  memset(wall, 0, sizeof(wall));
+                  memset(goal, 0, sizeof(goal));
+                  memset(box, 0, sizeof(box));
+                  memset(inside, 0, sizeof(inside));
+                  const char* const* rows = kSokLevels[level];
+                  int r = 0;
+                  w = 0;
+                  for (; rows[r] != nullptr && r < MH; r++) {
+                      int len = (int)strlen(rows[r]);
+                      if (len > MW) len = MW;
+                      if (len > w) w = len;
+                      for (int c = 0; c < len; c++) {
+                          char ch = rows[r][c];
+                          if (ch == '#') wall[r][c] = 1;
+                          if (ch == '.' || ch == '*' || ch == '+') goal[r][c] = 1;
+                          if (ch == '$' || ch == '*') box[r][c] = 1;
+                          if (ch == '@' || ch == '+') {
+                              px = c;
+                              py = r;
+                          }
+                      }
+                  }
+                  h = r;
+                  // ruangan = semua petak yang bisa dijangkau dari pemain tanpa melewati tembok
+                  {
+                      int qx[MW * MH], qy[MW * MH], qn = 0, qi = 0;
+                      qx[qn] = px;
+                      qy[qn++] = py;
+                      inside[py][px] = 1;
+                      while (qi < qn) {
+                          int cx = qx[qi], cy = qy[qi++];
+                          static const int ddx[4] = {0, 1, 0, -1}, ddy[4] = {-1, 0, 1, 0};
+                          for (int d = 0; d < 4; d++) {
+                              int nx = cx + ddx[d], ny = cy + ddy[d];
+                              if (nx < 0 || ny < 0 || nx >= w || ny >= h || wall[ny][nx] || inside[ny][nx]) continue;
+                              inside[ny][nx] = 1;
+                              qx[qn] = nx;
+                              qy[qn++] = ny;
+                          }
+                      }
+                  }
+                  moves = 0;
+                  nh = 0;
+                  solved = false;
+                  face = 2;
+              }
+
+              bool In(int x, int y) const { return x >= 0 && y >= 0 && x < w && y < h; }
+
+              bool Check() const {
+                  for (int y = 0; y < h; y++)
+                      for (int x = 0; x < w; x++)
+                          if (box[y][x] && !goal[y][x]) return false;
+                  return true;
+              }
+
+              int BoxesDone() const {
+                  int n = 0;
+                  for (int y = 0; y < h; y++)
+                      for (int x = 0; x < w; x++)
+                          if (box[y][x] && goal[y][x]) n++;
+                  return n;
+              }
+              int BoxesTotal() const {
+                  int n = 0;
+                  for (int y = 0; y < h; y++)
+                      for (int x = 0; x < w; x++)
+                          if (box[y][x]) n++;
+                  return n;
+              }
+
+              // arah 0 atas, 1 kanan, 2 bawah, 3 kiri
+              bool Move(int d) {
+                  static const int dx[4] = {0, 1, 0, -1}, dy[4] = {-1, 0, 1, 0};
+                  if (solved) return false;
+                  face = d;
+                  int nx = px + dx[d], ny = py + dy[d];
+                  if (!In(nx, ny) || wall[ny][nx]) return false;
+                  bool push = false;
+                  if (box[ny][nx]) {
+                      int bx = nx + dx[d], by = ny + dy[d];
+                      if (!In(bx, by) || wall[by][bx] || box[by][bx]) return false;
+                      box[ny][nx] = 0;
+                      box[by][bx] = 1;
+                      push = true;
+                  }
+                  px = nx;
+                  py = ny;
+                  moves++;
+                  if (nh == kHist) {
+                      memmove(hist, hist + 1, kHist - 1);
+                      nh--;
+                  }
+                  hist[nh++] = (uint8_t)(d | (push ? 4 : 0));
+                  if (Check()) solved = true;
+                  return true;
+              }
+
+              void Undo() {
+                  static const int dx[4] = {0, 1, 0, -1}, dy[4] = {-1, 0, 1, 0};
+                  if (nh == 0) return;
+                  uint8_t m = hist[--nh];
+                  int d = m & 3;
+                  bool push = (m & 4) != 0;
+                  if (push) {
+                      box[py + dy[d]][px + dx[d]] = 0;
+                      box[py][px] = 1;
+                  }
+                  px -= dx[d];
+                  py -= dy[d];
+                  moves--;
+                  solved = false;
+              }
+
+              void Press(Key k) {
+                  if (k == Key::kAct) {
+                      if (solved) Load(level + 1);
+                      else Undo();
+                      return;
+                  }
+                  Move(k == Key::kUp ? 0 : (k == Key::kRight ? 1 : (k == Key::kDown ? 2 : 3)));
+              }
+          };
+
+          inline void RenderSokoban(uint16_t* buf, int w, int h, const Sokoban& sk, bool paused, int phase) {
+              const int W = 128, H = 160;
+              const uint16_t bg = Rgb(0x0E, 0x12, 0x24);
+              Fill(buf, w, h, bg, bg);
+              Canvas cv(buf, w, h, (w - W) / 2, (h - H) / 2);
+              const uint16_t amber = Rgb(0xFF, 0xB0, 0x00), cyan = Rgb(0x5A, 0xE0, 0xFF), white = Rgb(0xF2, 0xF6, 0xFF);
+              char a[24], b[24];
+              snprintf(a, sizeof(a), "LEVEL %d", sk.level + 1);
+              snprintf(b, sizeof(b), "LANGKAH %d", sk.moves);
+              Hud(cv, W, a, b, amber, cyan);
+
+              const int T = Sokoban::TILE;
+              int ox = (W - sk.w * T) / 2, oy = 16 + (H - 16 - 12 - sk.h * T) / 2;
+              const uint16_t f1 = Rgb(0x1C, 0x24, 0x44), f2 = Rgb(0x18, 0x1F, 0x3A);
+              const uint16_t br = Rgb(0x9A, 0x4A, 0x3A), br_d = Rgb(0x5E, 0x26, 0x20), br_l = Rgb(0xC2, 0x6A, 0x50);
+              const uint16_t wood = Rgb(0xD8, 0x8A, 0x2E), wood_d = Rgb(0x8A, 0x4E, 0x14), wood_l = Rgb(0xF2, 0xB4, 0x5A);
+              const uint16_t ok = Rgb(0x4C, 0xD8, 0x6A), ok_d = Rgb(0x1E, 0x7A, 0x3A), ok_l = Rgb(0x9A, 0xF2, 0xA8);
+              const uint16_t gl = Rgb(0xFF, 0xD2, 0x3A);
+
+              for (int y = 0; y < sk.h; y++) {
+                  for (int x = 0; x < sk.w; x++) {
+                      int tx = ox + x * T, ty = oy + y * T;
+                      if (sk.wall[y][x]) {
+                          cv.Rect(tx, ty, T, T, br);
+                          cv.Rect(tx, ty + T - 1, T, 1, br_d);
+                          cv.Rect(tx, ty + 6, T, 1, br_d);
+                          cv.Rect(tx, ty, T, 1, br_l);
+                          cv.Rect(tx + 6, ty, 1, 6, br_d);
+                          cv.Rect(tx + 2, ty + 7, 1, 6, br_d);
+                          cv.Rect(tx + 10, ty + 7, 1, 6, br_d);
+                          continue;
+                      }
+                      if (!sk.inside[y][x]) continue;
+                      cv.Rect(tx, ty, T, T, ((x + y) & 1) ? f1 : f2);
+                      if (sk.goal[y][x] && !sk.box[y][x]) {
+                          cv.Rect(tx + 5, ty + 5, 4, 4, gl);
+                          cv.Rect(tx + 6, ty + 3, 2, 8, gl);
+                          cv.Rect(tx + 3, ty + 6, 8, 2, gl);
+                      }
+                  }
+              }
+              // kotak
+              for (int y = 0; y < sk.h; y++)
+                  for (int x = 0; x < sk.w; x++) {
+                      if (!sk.box[y][x]) continue;
+                      int tx = ox + x * T, ty = oy + y * T;
+                      bool on = sk.goal[y][x];
+                      uint16_t c = on ? ok : wood, cd = on ? ok_d : wood_d, cl = on ? ok_l : wood_l;
+                      cv.Rect(tx + 1, ty + 1, T - 2, T - 2, c);
+                      cv.Rect(tx + 1, ty + 1, T - 2, 1, cl);
+                      cv.Rect(tx + 1, ty + T - 2, T - 2, 1, cd);
+                      cv.Rect(tx + 1, ty + 1, 1, T - 2, cl);
+                      cv.Rect(tx + T - 2, ty + 1, 1, T - 2, cd);
+                      for (int i = 0; i < T - 4; i++) {  // diagonal papan
+                          cv.Px(tx + 2 + i, ty + 2 + i, cd);
+                          cv.Px(tx + T - 3 - i, ty + 2 + i, cd);
+                      }
+                  }
+              // pemain
+              {
+                  int tx = ox + sk.px * T, ty = oy + sk.py * T;
+                  const uint16_t cap = Rgb(0xE8, 0x3A, 0x4A), skin = Rgb(0xFF, 0xCF, 0xA0), shirt = Rgb(0x3A, 0x8A, 0xFF), pants = Rgb(0x24, 0x3A, 0x90), dark = Rgb(0x10, 0x14, 0x30);
+                  cv.Rect(tx + 3, ty + 1, 8, 3, cap);
+                  cv.Rect(tx + 2, ty + 3, 10, 1, cap);
+                  cv.Rect(tx + 3, ty + 4, 8, 4, skin);
+                  if (sk.face == 0) {
+                      cv.Rect(tx + 3, ty + 3, 8, 4, cap);
+                  } else if (sk.face == 1) {
+                      cv.Px(tx + 8, ty + 5, dark);
+                      cv.Px(tx + 10, ty + 5, dark);
+                  } else if (sk.face == 3) {
+                      cv.Px(tx + 3, ty + 5, dark);
+                      cv.Px(tx + 5, ty + 5, dark);
+                  } else {
+                      cv.Px(tx + 5, ty + 5, dark);
+                      cv.Px(tx + 8, ty + 5, dark);
+                  }
+                  cv.Rect(tx + 3, ty + 8, 8, 3, shirt);
+                  cv.Rect(tx + 1, ty + 8, 2, 3, skin);
+                  cv.Rect(tx + 11, ty + 8, 2, 3, skin);
+                  cv.Rect(tx + 4, ty + 11, 3, 2, pants);
+                  cv.Rect(tx + 7, ty + 11, 3, 2, pants);
+              }
+              // bawah
+              char c[28];
+              snprintf(c, sizeof(c), "KOTAK %d:%d", sk.BoxesDone(), sk.BoxesTotal());
+              cv.Rect(0, H - 12, W, 12, Rgb(0x0B, 0x10, 0x26));
+              DrawText(cv, c, 4, H - 9, 1, white);
+              DrawText(cv, sk.solved ? "AKSI: LANJUT" : "AKSI: URUNG", W - 4 - TextWidth(sk.solved ? "AKSI: LANJUT" : "AKSI: URUNG", 1), H - 9, 1, cyan);
+              if (sk.solved) {
+                  Banner(cv, W, 56, 40, amber);
+                  DrawCentered(cv, "SELESAI!", W / 2, 64, 2, amber, Rgb(0x6B, 0x3D, 0x00), true);
+                  snprintf(c, sizeof(c), "%d LANGKAH", sk.moves);
+                  if (phase || true) DrawCentered(cv, c, W / 2, 82, 1, white);
+              } else if (paused) {
+                  Banner(cv, W, 66, 28, cyan);
+                  DrawCentered(cv, "JEDA", W / 2, 74, 2, cyan);
+              }
+          }
+
+          // ================================================================ FLAPPY BIRB
+
+          struct Flappy {
+              static const int W = 128, H = 160, GROUND = 142, GAP = 46, PW = 22, SPACING = 74, BX = 34;
+              struct Pipe {
+                  float x;
+                  int gy;
+                  bool scored;
+              };
+              float y = 80, vy = 0, scroll = 0;
+              Pipe pipes[3];
+              int score = 0, best = 0;
+              bool started = false, dead = false;
+              int dead_ms = 0, t_ms = 0;
+
+              int NextGap(Rng& rng, int prev) {
+                  int lo = 16 + GAP / 2 + 10, hi = GROUND - GAP / 2 - 10;
+                  int g = lo + rng.Range(hi - lo + 1);
+                  if (prev > 0) {
+                      if (g > prev + 46) g = prev + 46;
+                      if (g < prev - 46) g = prev - 46;
+                  }
+                  if (g < lo) g = lo;
+                  if (g > hi) g = hi;
+                  return g;
+              }
+
+              void Reset(Rng& rng) {
+                  y = 80;
+                  vy = 0;
+                  scroll = 0;
+                  score = 0;
+                  started = false;
+                  dead = false;
+                  dead_ms = 0;
+                  t_ms = 0;
+                  int prev = 0;
+                  for (int i = 0; i < 3; i++) {
+                      pipes[i].x = (float)(W + 30 + i * SPACING);
+                      pipes[i].gy = prev = NextGap(rng, prev);
+                      pipes[i].scored = false;
+                  }
+              }
+
+              void Press(Key, Rng& rng) {
+                  if (dead) {
+                      if (dead_ms >= 500) Reset(rng);
+                      return;
+                  }
+                  started = true;
+                  vy = -178;
+              }
+
+              float Speed() const { return 50.0f + (score > 45 ? 45 : score) * 0.9f; }
+
+              void Update(int dt_ms, Rng& rng) {
+                  float dt = dt_ms / 1000.0f;
+                  t_ms += dt_ms;
+                  if (!started) {
+                      y = 80 + 5 * std::sin(t_ms / 260.0f);
+                      scroll += 30 * dt;
+                      return;
+                  }
+                  vy += 560 * dt;
+                  y += vy * dt;
+                  if (dead) {
+                      dead_ms += dt_ms;
+                      if (y > GROUND - 5) {
+                          y = GROUND - 5;
+                          vy = 0;
+                      }
+                      return;
+                  }
+                  float sp = Speed();
+                  scroll += sp * dt;
+                  float far_x = 0;
+                  int far_gy = 0;
+                  for (auto& p : pipes) {
+                      p.x -= sp * dt;
+                      if (p.x > far_x) {
+                          far_x = p.x;
+                          far_gy = p.gy;
+                      }
+                  }
+                  for (auto& p : pipes) {
+                      if (p.x + PW < 0) {
+                          p.x = far_x + SPACING;
+                          far_x = p.x;
+                          p.gy = far_gy = NextGap(rng, far_gy);
+                          p.scored = false;
+                      }
+                      if (!p.scored && p.x + PW < BX - 5) {
+                          p.scored = true;
+                          score++;
+                          if (score > best) best = score;
+                      }
+                  }
+                  if (y < 20) {
+                      y = 20;
+                      if (vy < 0) vy = 0;
+                  }
+                  // tabrakan
+                  float bl = BX - 5, br = BX + 5, bt = y - 4, bb = y + 4;
+                  if (bb >= GROUND) {
+                      dead = true;
+                      y = GROUND - 5;
+                  }
+                  for (auto& p : pipes) {
+                      if (br > p.x && bl < p.x + PW) {
+                          if (bt < p.gy - GAP / 2 || bb > p.gy + GAP / 2) dead = true;
+                      }
+                  }
+                  if (dead) {
+                      vy = -80;
+                      dead_ms = 0;
+                  }
+              }
+          };
+
+          inline void DrawBirb(Canvas& cv, int cx, int cy, int flap, bool dead) {
+              const uint16_t body = Rgb(0xFF, 0xD2, 0x3A), body_d = Rgb(0xE0, 0x8A, 0x10), line = Rgb(0x3A, 0x22, 0x10);
+              const uint16_t wing = Rgb(0xFF, 0xF0, 0xA0), beak = Rgb(0xFF, 0x6A, 0x20), white = Rgb(0xFF, 0xFF, 0xFF);
+              Ellipse(cv, cx, cy, 8, 7, line);
+              Ellipse(cv, cx, cy, 7, 6, body);
+              Ellipse(cv, cx, cy + 3, 5, 2, body_d);
+              // sayap
+              int wy = flap == 0 ? -2 : (flap == 1 ? 1 : 3);
+              Ellipse(cv, cx - 3, cy + 1 + wy, 3, 2, line);
+              Ellipse(cv, cx - 3, cy + 1 + wy, 2, 1, wing);
+              // mata
+              cv.Rect(cx + 2, cy - 4, 5, 5, line);
+              cv.Rect(cx + 3, cy - 3, 3, 3, white);
+              if (dead) {
+                  cv.Px(cx + 3, cy - 3, line);
+                  cv.Px(cx + 5, cy - 1, line);
+                  cv.Px(cx + 5, cy - 3, line);
+                  cv.Px(cx + 3, cy - 1, line);
+              } else {
+                  cv.Rect(cx + 5, cy - 2, 1, 2, line);
+              }
+              // paruh
+              cv.Rect(cx + 6, cy + 0, 5, 3, line);
+              cv.Rect(cx + 7, cy + 1, 4, 1, beak);
+          }
+
+          inline void RenderFlappy(uint16_t* buf, int w, int h, const Flappy& f, bool paused, int phase) {
+              const int W = 128, H = 160, G = Flappy::GROUND;
+              VGrad(buf, w, h, 0, G - 20, 0x3A, 0xB8, 0xF0, 0xB0, 0xE8, 0xFF);
+              VGrad(buf, w, h, G - 20, h, 0xB0, 0xE8, 0xFF, 0xB0, 0xE8, 0xFF);
+              Canvas cv(buf, w, h, (w - W) / 2, (h - H) / 2);
+              // awan
+              const uint16_t cloud = Rgb(0xFF, 0xFF, 0xFF);
+              for (int i = 0; i < 3; i++) {
+                  int cx = (int)(i * 70 + 20 - std::fmod(f.scroll * 0.25f, 210.0f));
+                  while (cx < -30) cx += 210;
+                  int cy = 40 + i * 24;
+                  Ellipse(cv, cx, cy, 10, 4, cloud);
+                  Ellipse(cv, cx + 8, cy - 3, 7, 4, cloud);
+                  Ellipse(cv, cx - 7, cy - 2, 6, 3, cloud);
+              }
+              // bukit
+              const uint16_t hill = Rgb(0x7A, 0xD8, 0x8A);
+              for (int x = 0; x < W; x++) {
+                  int hh = 10 + (int)(6 * std::sin((x + f.scroll * 0.5f) / 14.0f));
+                  cv.Rect(x, G - hh, 1, hh, hill);
+              }
+              // pipa
+              const uint16_t pg = Rgb(0x4C, 0xC8, 0x3A), pg_d = Rgb(0x2A, 0x82, 0x1E), pg_l = Rgb(0xA8, 0xF0, 0x7A), pl = Rgb(0x1C, 0x4A, 0x14);
+              for (const auto& p : f.pipes) {
+                  int x = (int)p.x;
+                  int top = p.gy - Flappy::GAP / 2, bot = p.gy + Flappy::GAP / 2;
+                  // atas
+                  cv.Rect(x + 1, 0, Flappy::PW - 2, top, pg);
+                  cv.Rect(x + 3, 0, 3, top, pg_l);
+                  cv.Rect(x + Flappy::PW - 6, 0, 4, top, pg_d);
+                  cv.Rect(x - 1, top - 8, Flappy::PW + 2, 8, pg);
+                  cv.Rect(x + 1, top - 8, 3, 8, pg_l);
+                  cv.Rect(x + Flappy::PW - 4, top - 8, 4, 8, pg_d);
+                  cv.Rect(x - 1, top - 9, Flappy::PW + 2, 1, pl);
+                  cv.Rect(x - 1, top - 1, Flappy::PW + 2, 1, pl);
+                  // bawah
+                  cv.Rect(x + 1, bot, Flappy::PW - 2, G - bot, pg);
+                  cv.Rect(x + 3, bot, 3, G - bot, pg_l);
+                  cv.Rect(x + Flappy::PW - 6, bot, 4, G - bot, pg_d);
+                  cv.Rect(x - 1, bot, Flappy::PW + 2, 8, pg);
+                  cv.Rect(x + 1, bot, 3, 8, pg_l);
+                  cv.Rect(x + Flappy::PW - 4, bot, 4, 8, pg_d);
+                  cv.Rect(x - 1, bot, Flappy::PW + 2, 1, pl);
+                  cv.Rect(x - 1, bot + 7, Flappy::PW + 2, 1, pl);
+              }
+              // tanah
+              const uint16_t dirt = Rgb(0xDE, 0xC8, 0x80), dirt_d = Rgb(0xB8, 0x98, 0x50), grass = Rgb(0x5A, 0xD0, 0x40);
+              cv.Rect(0, G, W, H - G, dirt);
+              cv.Rect(0, G, W, 4, grass);
+              cv.Rect(0, G + 4, W, 1, Rgb(0x2A, 0x82, 0x1E));
+              int off = (int)f.scroll % 8;
+              for (int x = -off; x < W; x += 8) {
+                  cv.Rect(x, G + 1, 4, 3, Rgb(0x3E, 0xB0, 0x2E));
+                  cv.Rect(x + 2, G + 9, 4, 2, dirt_d);
+              }
+              // burung
+              int flap = f.dead ? 2 : (f.vy < -40 ? (int)((f.t_ms / 70) % 3) : (f.started ? 1 : (int)((f.t_ms / 140) % 3)));
+              DrawBirb(cv, Flappy::BX, (int)f.y, flap, f.dead);
+              // skor
+              char s[16];
+              snprintf(s, sizeof(s), "%d", f.score);
+              DrawCentered(cv, s, W / 2, 10, 3, Rgb(0xFF, 0xFF, 0xFF), Rgb(0x20, 0x30, 0x50), true);
+              if (!f.started) {
+                  Banner(cv, W, 84, 34, Rgb(0xFF, 0xB0, 0x00));
+                  DrawCentered(cv, "FLAPPY BIRB", W / 2, 91, 1, Rgb(0xFF, 0xD2, 0x3A));
+                  if (phase) DrawCentered(cv, "TEKAN AKSI", W / 2, 105, 1, Rgb(0xF2, 0xF6, 0xFF));
+              }
+              if (f.dead) {
+                  Banner(cv, W, 56, 52, Rgb(0xFF, 0x4A, 0x5A));
+                  DrawCentered(cv, "GAME OVER", W / 2, 63, 2, Rgb(0xFF, 0x4A, 0x5A));
+                  snprintf(s, sizeof(s), "SKOR %d", f.score);
+                  DrawCentered(cv, s, W / 2, 82, 1, Rgb(0xFF, 0xB0, 0x00));
+                  snprintf(s, sizeof(s), "REKOR %d", f.best);
+                  DrawCentered(cv, s, W / 2, 92, 1, Rgb(0x5A, 0xE0, 0xFF));
+                  if (phase && f.dead_ms >= 500) DrawCentered(cv, "AKSI: ULANG", W / 2, 128 - 12, 1, Rgb(0xF2, 0xF6, 0xFF));
+              }
+              if (paused) {
+                  Banner(cv, W, 66, 28, Rgb(0x5A, 0xE0, 0xFF));
+                  DrawCentered(cv, "JEDA", W / 2, 74, 2, Rgb(0x5A, 0xE0, 0xFF));
+              }
+          }
+
+          // ================================================================ STACK TOWER
+
+          struct Stack {
+              static const int W = 128, H = 160, MAXL = 250, LH = 8, BASE = 150;
+              int16_t lx[MAXL], lw[MAXL];
+              int n = 0;
+              float mx = 0, speed = 60, cam = 0;
+              int mw = 56, dir = 1;
+              int score = 0, best = 0, combo = 0, perfect_ms = 0, dead_ms = 0, t_ms = 0;
+              bool dead = false, started = false;
+              // potongan yang jatuh
+              float fx = 0, fy = 0, fvy = 0;
+              int fw = 0, fidx = 0;
+              bool falling = false;
+
+              void Reset() {
+                  n = 1;
+                  lx[0] = 36;
+                  lw[0] = 56;
+                  mw = 56;
+                  mx = 0;
+                  dir = 1;
+                  speed = 60;
+                  cam = 0;
+                  score = 0;
+                  combo = 0;
+                  perfect_ms = 0;
+                  dead_ms = 0;
+                  dead = false;
+                  started = false;
+                  falling = false;
+              }
+
+              int TopY(int idx) const { return BASE - (idx + 1) * LH; }
+
+              void Press(Key) {
+                  if (dead) {
+                      if (dead_ms >= 600) Reset();
+                      return;
+                  }
+                  if (!started) {
+                      started = true;
+                      return;
+                  }
+                  int tx = lx[n - 1], tw = lw[n - 1];
+                  int bx = (int)std::lround(mx);
+                  int lo = bx > tx ? bx : tx;
+                  int hi = (bx + mw) < (tx + tw) ? (bx + mw) : (tx + tw);
+                  int ov = hi - lo;
+                  if (ov <= 0) {
+                      dead = true;
+                      dead_ms = 0;
+                      falling = true;
+                      fx = (float)bx;
+                      fw = mw;
+                      fy = (float)TopY(n);
+                      fvy = 0;
+                      fidx = n;
+                      if (score > best) best = score;
+                      return;
+                  }
+                  if (std::abs(bx - tx) <= 2) {
+                      bx = tx;
+                      ov = tw;
+                      combo++;
+                      perfect_ms = 700;
+                      falling = false;
+                  } else {
+                      combo = 0;
+                      falling = true;
+                      fidx = n;
+                      fy = (float)TopY(n);
+                      fvy = 0;
+                      if (bx < tx) {
+                          fx = (float)bx;
+                          fw = tx - bx;
+                      } else {
+                          fx = (float)(tx + tw);
+                          fw = (bx + mw) - (tx + tw);
+                      }
+                      bx = lo;
+                  }
+                  lx[n] = (int16_t)bx;
+                  lw[n] = (int16_t)ov;
+                  n++;
+                  score = n - 1 + (combo > 0 ? 0 : 0);
+                  if (score > best) best = score;
+                  mw = ov;
+                  if (n >= MAXL - 1) {
+                      dead = true;
+                      dead_ms = 0;
+                      return;
+                  }
+                  speed = 60 + score * 2.6f;
+                  if (speed > 150) speed = 150;
+                  dir = (n & 1) ? 1 : -1;
+                  mx = dir > 0 ? 0.0f : (float)(W - mw);
+              }
+
+              void Update(int dt_ms) {
+                  float dt = dt_ms / 1000.0f;
+                  t_ms += dt_ms;
+                  if (perfect_ms > 0) perfect_ms -= dt_ms;
+                  float target = (float)((n + 1) * LH - 92);
+                  if (target < 0) target = 0;
+                  cam += (target - cam) * (dt * 6 > 1 ? 1 : dt * 6);
+                  if (falling) {
+                      fvy += 520 * dt;
+                      fy += fvy * dt;
+                      if (fy > 200) falling = false;
+                  }
+                  if (dead) {
+                      dead_ms += dt_ms;
+                      return;
+                  }
+                  if (!started) {
+                      mx = (float)(36 + 20 * std::sin(t_ms / 400.0f));
+                      return;
+                  }
+                  mx += dir * speed * dt;
+                  if (mx < 0) {
+                      mx = 0;
+                      dir = 1;
+                  }
+                  if (mx > W - mw) {
+                      mx = (float)(W - mw);
+                      dir = -1;
+                  }
+              }
+          };
+
+          inline void DrawBlock(Canvas& cv, int x, int y, int w, int idx) {
+              uint16_t c = Hsv(idx * 14 + 200, 170, 230), d = Hsv(idx * 14 + 200, 200, 140), l = Hsv(idx * 14 + 200, 90, 255);
+              cv.Rect(x, y, w, Stack::LH, c);
+              cv.Rect(x, y, w, 1, l);
+              cv.Rect(x, y + Stack::LH - 1, w, 1, d);
+              cv.Rect(x + w - 1, y, 1, Stack::LH, d);
+          }
+
+          inline void RenderStack(uint16_t* buf, int w, int h, const Stack& s, bool paused, int phase) {
+              const int W = 128, H = 160;
+              VGrad(buf, w, h, 0, h, 0x14, 0x10, 0x3A, 0x04, 0x06, 0x14);
+              Canvas cv(buf, w, h, (w - W) / 2, (h - H) / 2);
+              // bintang
+              for (int i = 0; i < 28; i++) {
+                  int sx = (i * 47 + 13) % W, sy = (i * 83 + 7) % H;
+                  sy = (int)(sy + s.cam * 0.2f) % H;
+                  cv.Px(sx, sy, (i & 3) ? Rgb(0x70, 0x78, 0xB0) : Rgb(0xFF, 0xFF, 0xFF));
+              }
+              int cam = (int)s.cam;
+              for (int i = 0; i < s.n; i++) {
+                  int y = s.TopY(i) + cam;
+                  if (y > H) continue;
+                  DrawBlock(cv, s.lx[i], y, s.lw[i], i);
+              }
+              if (!s.dead) DrawBlock(cv, (int)std::lround(s.mx), s.TopY(s.n) + cam, s.mw, s.n);
+              if (s.falling) DrawBlock(cv, (int)s.fx, (int)s.fy + cam, s.fw, s.fidx);
+              char t[24];
+              snprintf(t, sizeof(t), "TINGGI %d", s.score);
+              char r[24];
+              snprintf(r, sizeof(r), "REKOR %d", s.best);
+              Hud(cv, W, t, r, Rgb(0xFF, 0xB0, 0x00), Rgb(0x5A, 0xE0, 0xFF));
+              if (s.perfect_ms > 0) {
+                  snprintf(t, sizeof(t), s.combo > 1 ? "PERFECT X%d" : "PERFECT", s.combo);
+                  DrawCentered(cv, t, W / 2, 24, 1, Rgb(0xFF, 0xF0, 0x70), Rgb(0x50, 0x30, 0x00), true);
+              }
+              if (!s.started) {
+                  Banner(cv, W, 50, 48, Rgb(0xFF, 0xB0, 0x00));
+                  DrawCentered(cv, "STACK TOWER", W / 2, 58, 1, Rgb(0xFF, 0xD2, 0x3A));
+                  DrawCentered(cv, "SUSUN SERAPI", W / 2, 72, 1, Rgb(0x90, 0xA0, 0xD0));
+                  if (phase) DrawCentered(cv, "TEKAN AKSI", W / 2, 84, 1, Rgb(0xF2, 0xF6, 0xFF));
+              }
+              if (s.dead) {
+                  Banner(cv, W, 50, 52, Rgb(0xFF, 0x4A, 0x5A));
+                  DrawCentered(cv, s.n >= Stack::MAXL - 1 ? "TAMAT!" : "GAME OVER", W / 2, 57, 2, Rgb(0xFF, 0x4A, 0x5A));
+                  snprintf(t, sizeof(t), "TINGGI %d", s.score);
+                  DrawCentered(cv, t, W / 2, 76, 1, Rgb(0xFF, 0xB0, 0x00));
+                  if (phase && s.dead_ms >= 600) DrawCentered(cv, "AKSI: ULANG", W / 2, 88, 1, Rgb(0xF2, 0xF6, 0xFF));
+              }
+              if (paused) {
+                  Banner(cv, W, 66, 28, Rgb(0x5A, 0xE0, 0xFF));
+                  DrawCentered(cv, "JEDA", W / 2, 74, 2, Rgb(0x5A, 0xE0, 0xFF));
+              }
+          }
+
+          // ================================================================ DINO RUN
+
+          struct Dino {
+              static const int W = 128, H = 160, GY = 130, DX = 14;
+              struct Ob {
+                  float x;
+                  int type;  // 0 kaktus kecil, 1 kaktus besar, 2 kaktus kembar, 3 burung rendah, 4 burung tengah, -1 kosong
+              };
+              float h = 0, vy = 0, dist = 0, since = 0, gap = 120;
+              int duck_ms = 0;
+              Ob ob[4];
+              int score = 0, best = 0, t_ms = 0, dead_ms = 0;
+              bool started = false, dead = false;
+
+              static int ObW(int t) { return t == 0 ? 8 : (t == 1 ? 11 : (t == 2 ? 24 : 16)); }
+              static int ObH(int t) { return t == 0 ? 16 : (t == 1 ? 24 : (t == 2 ? 16 : 10)); }
+              static int ObTop(int t) { return t == 3 ? GY - 13 : (t == 4 ? GY - 24 : GY - ObH(t)); }
+
+              void Reset() {
+                  h = 0;
+                  vy = 0;
+                  dist = 0;
+                  since = 0;
+                  gap = 120;
+                  duck_ms = 0;
+                  score = 0;
+                  t_ms = 0;
+                  dead_ms = 0;
+                  started = false;
+                  dead = false;
+                  for (auto& o : ob) o.type = -1;
+              }
+
+              float Speed() const { return 78.0f + (score > 200 ? 200 : score) * 0.5f; }
+
+              void Jump() {
+                  if (h <= 0.1f) {
+                      vy = 320;
+                      duck_ms = 0;
+                  }
+              }
+
+              void Press(Key k) {
+                  if (dead) {
+                      if (dead_ms >= 500) Reset();
+                      return;
+                  }
+                  if (!started) {
+                      started = true;
+                      Jump();
+                      return;
+                  }
+                  if (k == Key::kDown) {
+                      if (h > 0.1f) vy = -320;  // jatuh cepat
+                      else duck_ms = 500;
+                  } else {
+                      Jump();
+                  }
+              }
+
+              void Update(int dt_ms, Rng& rng) {
+                  float dt = dt_ms / 1000.0f;
+                  t_ms += dt_ms;
+                  if (dead) {
+                      dead_ms += dt_ms;
+                      return;
+                  }
+                  if (!started) return;
+                  if (duck_ms > 0) duck_ms -= dt_ms;
+                  if (h > 0 || vy > 0) {
+                      vy -= 1000 * dt;
+                      h += vy * dt;
+                      if (h <= 0) {
+                          h = 0;
+                          vy = 0;
+                      }
+                  }
+                  float sp = Speed();
+                  dist += sp * dt;
+                  score = (int)(dist / 12);
+                  if (score > best) best = score;
+                  since += sp * dt;
+                  for (auto& o : ob) {
+                      if (o.type < 0) continue;
+                      o.x -= sp * dt;
+                      if (o.x + ObW(o.type) < -4) o.type = -1;
+                  }
+                  if (since >= gap) {
+                      for (auto& o : ob) {
+                          if (o.type >= 0) continue;
+                          int r = rng.Range(100);
+                          int t = r < 28 ? 0 : (r < 52 ? 1 : (r < 72 ? 2 : (r < 86 ? 3 : 4)));
+                          if (t >= 3 && score < 40) t = rng.Range(3);
+                          o.type = t;
+                          o.x = (float)(W + 6);
+                          since = 0;
+                          gap = sp * 0.75f + 34 + rng.Range(60) + ObW(t);
+                          break;
+                      }
+                  }
+                  // tabrakan
+                  bool ducking = duck_ms > 0 && h <= 0.1f;
+                  float dl = DX + 3, dr = DX + (ducking ? 22 : 15);
+                  float dt_ = GY - h - (ducking ? 10 : 18), db = GY - h - 1;
+                  for (auto& o : ob) {
+                      if (o.type < 0) continue;
+                      float ol = o.x + 2, orr = o.x + ObW(o.type) - 2;
+                      float ot = (float)ObTop(o.type) + 2, obt = (float)(ObTop(o.type) + ObH(o.type)) - 2;
+                      if (dr > ol && dl < orr && db > ot && dt_ < obt) {
+                          dead = true;
+                          dead_ms = 0;
+                      }
+                  }
+              }
+          };
+
+          static const char* const kDinoHead[] = {
+              "..........XXXXXXX.", ".........XXXXXXXXX", ".........XXWXXXXXX", ".........XXXXXXXXX",
+              ".........XXXXXXXXX", ".........XXXXXX...", ".........XXXXXXXX.", "X.......XXXXX.....",
+              "X.......XXXXXX....", "XX.....XXXXXXXXX..", "XXX...XXXXXXXXX...", "XXXX.XXXXXXXXXXX.X",
+              ".XXXXXXXXXXXXXXX.X", "..XXXXXXXXXXXXX...", "...XXXXXXXXXXX....", "....XXXXXXXXXX....",
+              ".....XXXXXXXX.....",
+          };
+          static const char* const kDinoLegA[] = {".....XXX..XXX....", ".....XXX..XX.....", ".....XX...XXX....", ".....XXX.........."};
+          static const char* const kDinoLegB[] = {".....XXX..XXX....", ".....XX...XXX....", ".....XXX..XX.....", "..........XXX....."};
+          static const char* const kDinoDuck[] = {
+              "..............XXXXXXX.", ".............XXXXXXXXX", ".............XXWXXXXXX", ".............XXXXXXXXX",
+              ".............XXXXX....", "XX..XXXXXXXXXXXXXXXXX.", "XXXXXXXXXXXXXXXXXX...", ".XXXXXXXXXXXXXXXXX...",
+              "..XXXXXXXXXXXXXXX....", "....XXXXXXXXXXX......",
+          };
+
+          inline void DrawDino(Canvas& cv, int x, int y_feet, bool air, bool duck, bool dead, int step, uint16_t c, uint16_t bg) {
+              auto map = [&](char ch) -> uint16_t { return ch == 'W' ? (dead ? c : bg) : c; };
+              if (duck) {
+                  Art(cv, kDinoDuck, 10, x - 2, y_feet - 10, map);
+                  int f = step & 1;
+                  cv.Rect(x + 4 + f * 5, y_feet - 1, 3, 1, c);
+                  cv.Rect(x + 10 - f * 5, y_feet - 1, 3, 1, c);
+                  return;
+              }
+              Art(cv, kDinoHead, 17, x, y_feet - 20, map);
+              const char* const* leg = (air || (step & 1)) ? kDinoLegA : kDinoLegB;
+              Art(cv, leg, 4, x, y_feet - 4, map);
+          }
+
+          inline void DrawCactus(Canvas& cv, int x, int base, int t, uint16_t c, uint16_t d) {
+              auto one = [&](int cx, int hgt) {
+                  cv.Rect(cx + 3, base - hgt, 4, hgt, c);
+                  cv.Rect(cx + 3, base - hgt, 1, hgt, d);
+                  cv.Rect(cx, base - hgt + 5, 3, 2, c);
+                  cv.Rect(cx, base - hgt + 3, 2, 4, c);
+                  cv.Rect(cx + 7, base - hgt + 8, 3, 2, c);
+                  cv.Rect(cx + 8, base - hgt + 5, 2, 5, c);
+                  cv.Rect(cx + 4, base - hgt - 1, 2, 1, c);
+              };
+              if (t == 0) {
+                  cv.Rect(x + 2, base - 16, 4, 16, c);
+                  cv.Rect(x, base - 11, 2, 4, c);
+                  cv.Rect(x + 6, base - 9, 2, 4, c);
+                  cv.Rect(x + 3, base - 17, 2, 1, c);
+                  cv.Rect(x + 2, base - 16, 1, 16, d);
+              } else if (t == 1) {
+                  one(x, 24);
+              } else {
+                  one(x, 16);
+                  one(x + 13, 14);
+              }
+          }
+
+          inline void DrawPtero(Canvas& cv, int x, int y, int step, uint16_t c) {
+              // badan
+              cv.Rect(x + 4, y + 4, 10, 3, c);
+              cv.Rect(x + 12, y + 3, 4, 3, c);
+              cv.Rect(x + 15, y + 4, 1, 1, Rgb(0xF7, 0xF7, 0xF7));
+              cv.Rect(x, y + 5, 4, 1, c);
+              cv.Rect(x + 14, y + 6, 2, 1, c);
+              if (step & 1) {  // sayap naik
+                  cv.Rect(x + 6, y, 2, 4, c);
+                  cv.Rect(x + 8, y - 1, 3, 1, c);
+                  cv.Rect(x + 5, y + 7, 6, 1, c);
+              } else {  // sayap turun
+                  cv.Rect(x + 6, y + 7, 2, 3, c);
+                  cv.Rect(x + 8, y + 9, 3, 1, c);
+                  cv.Rect(x + 5, y + 2, 6, 1, c);
+              }
+          }
+
+          inline void RenderDino(uint16_t* buf, int w, int h, const Dino& d, bool paused, int phase) {
+              const int W = 128, H = 160, G = Dino::GY;
+              const uint16_t bg = Rgb(0xF2, 0xF2, 0xF2), fg = Rgb(0x53, 0x53, 0x53), light = Rgb(0xC8, 0xC8, 0xC8);
+              Fill(buf, w, h, bg, bg);
+              Canvas cv(buf, w, h, (w - W) / 2, (h - H) / 2);
+              // awan
+              for (int i = 0; i < 3; i++) {
+                  int cx = (int)(30 + i * 60 - std::fmod(d.dist * 0.15f + i * 20, 200.0f));
+                  while (cx < -20) cx += 200;
+                  int cy = 34 + (i * 17) % 30;
+                  cv.Rect(cx, cy, 16, 3, light);
+                  cv.Rect(cx + 3, cy - 2, 9, 2, light);
+                  cv.Rect(cx + 2, cy + 3, 12, 1, light);
+              }
+              // tanah
+              cv.Rect(0, G, W, 1, fg);
+              int off = (int)d.dist;
+              for (int i = 0; i < 40; i++) {
+                  int gx = ((i * 37 + 11) * 3 - off) % 160;
+                  if (gx < 0) gx += 160;
+                  gx -= 16;
+                  cv.Rect(gx, G + 3 + (i % 3) * 4, 2 + (i & 3), 1, light);
+              }
+              for (const auto& o : d.ob) {
+                  if (o.type < 0) continue;
+                  int x = (int)o.x;
+                  if (o.type <= 2) DrawCactus(cv, x, G, o.type, fg, Rgb(0x35, 0x35, 0x35));
+                  else DrawPtero(cv, x, Dino::ObTop(o.type) - 0, (d.t_ms / 140), fg);
+              }
+              bool air = d.h > 0.1f;
+              bool duck = d.duck_ms > 0 && !air;
+              DrawDino(cv, Dino::DX, G - (int)d.h, air, duck, d.dead, d.t_ms / 90, fg, bg);
+              char s[24];
+              snprintf(s, sizeof(s), "%05d", d.score);
+              char b[24];
+              snprintf(b, sizeof(b), "HI %05d", d.best);
+              DrawText(cv, s, W - 4 - TextWidth(s, 1), 4, 1, fg);
+              DrawText(cv, b, W - 4 - TextWidth(s, 1) - 8 - TextWidth(b, 1), 4, 1, Rgb(0x90, 0x90, 0x90));
+              DrawText(cv, "DINO RUN", 4, 4, 1, fg);
+              if (!d.started) {
+                  DrawCentered(cv, "TEKAN AKSI", W / 2, 80, 1, fg);
+                  DrawCentered(cv, "ATAS: LONCAT", W / 2, 96, 1, Rgb(0x90, 0x90, 0x90));
+                  DrawCentered(cv, "BAWAH: TUNDUK", W / 2, 106, 1, Rgb(0x90, 0x90, 0x90));
+              }
+              if (d.dead) {
+                  DrawCentered(cv, "GAME OVER", W / 2, 62, 2, fg);
+                  if (phase && d.dead_ms >= 500) DrawCentered(cv, "AKSI: ULANG", W / 2, 84, 1, fg);
+              }
+              if (paused) DrawCentered(cv, "JEDA", W / 2, 70, 2, fg);
+          }
+
+          // ================================================================ NITRO RACING
+
+          struct Racing {
+              static const int W = 128, H = 160, RX = 16, LW = 32, CW = 16, CH = 28, PY = 116, NCARS = 6;
+              struct Car {
+                  float y;
+                  int lane, kind;
+                  bool on;
+              };
+              float px = 64, dist = 0, since = 0, gap = 80, road = 0, nitro = 60, nitro_ms = 0, brake_ms = 0;
+              int lane = 1, lives = 3, inv_ms = 0, score = 0, best = 0, t_ms = 0, dead_ms = 0, hit_flash = 0;
+              bool started = false, dead = false;
+              Car cars[NCARS];
+              struct Pick {
+                  float y;
+                  int lane;
+                  bool on;
+              } pick;
+
+              static int LaneX(int l) { return RX + LW / 2 + l * LW; }
+
+              void Reset() {
+                  px = (float)LaneX(1);
+                  lane = 1;
+                  dist = since = road = 0;
+                  gap = 80;
+                  nitro = 60;
+                  nitro_ms = 0;
+                  brake_ms = 0;
+                  lives = 3;
+                  inv_ms = 0;
+                  score = 0;
+                  t_ms = 0;
+                  dead_ms = 0;
+                  hit_flash = 0;
+                  started = false;
+                  dead = false;
+                  for (auto& c : cars) c.on = false;
+                  pick.on = false;
+              }
+
+              float Speed() const {
+                  float s = 92.0f + (score > 400 ? 400 : score) * 0.2f;
+                  if (nitro_ms > 0) s *= 1.7f;
+                  else if (brake_ms > 0) s *= 0.55f;
+                  return s;
+              }
+
+              void Press(Key k) {
+                  if (dead) {
+                      if (dead_ms >= 500) Reset();
+                      return;
+                  }
+                  if (!started) {
+                      started = true;
+                      return;
+                  }
+                  if (k == Key::kLeft && lane > 0) lane--;
+                  else if (k == Key::kRight && lane < 2) lane++;
+                  else if (k == Key::kDown) {
+                      if (nitro_ms <= 0) brake_ms = 800;
+                  } else if (k == Key::kAct || k == Key::kUp) {
+                      brake_ms = 0;
+                      if (nitro >= 30 && nitro_ms <= 0) {
+                          nitro -= 30;
+                          nitro_ms = 1600;
+                      }
+                  }
+              }
+
+              void Update(int dt_ms, Rng& rng) {
+                  float dt = dt_ms / 1000.0f;
+                  t_ms += dt_ms;
+                  if (dead) {
+                      dead_ms += dt_ms;
+                      return;
+                  }
+                  float target = (float)LaneX(lane);
+                  float step = 300 * dt;
+                  if (px < target) px = px + step > target ? target : px + step;
+                  else if (px > target) px = px - step < target ? target : px - step;
+                  if (!started) {
+                      road += 40 * dt;
+                      return;
+                  }
+                  if (inv_ms > 0) inv_ms -= dt_ms;
+                  if (hit_flash > 0) hit_flash -= dt_ms;
+                  if (brake_ms > 0) brake_ms -= dt_ms;
+                  if (nitro_ms > 0) nitro_ms -= dt_ms;
+                  else {
+                      nitro += 7 * dt;
+                      if (nitro > 100) nitro = 100;
+                  }
+                  float sp = Speed();
+                  dist += sp * dt;
+                  road += sp * dt;
+                  score = (int)(dist / 10);
+                  if (score > best) best = score;
+                  since += sp * dt;
+                  float rel = sp * 0.62f;
+                  for (auto& c : cars) {
+                      if (!c.on) continue;
+                      c.y += rel * dt;
+                      if (c.y > H + 10) c.on = false;
+                  }
+                  if (pick.on) {
+                      pick.y += sp * dt;
+                      if (pick.y > H + 10) pick.on = false;
+                  }
+                  if (since >= gap) {
+                      since = 0;
+                      gap = 78 + rng.Range(40) + (sp > 150 ? 25 : 0);
+                      int free_lane = rng.Range(3);
+                      for (int l = 0; l < 3; l++) {
+                          if (l == free_lane) continue;
+                          if (rng.Range(100) < 62) {
+                              for (auto& c : cars) {
+                                  if (c.on) continue;
+                                  c.on = true;
+                                  c.y = -(float)CH - 4;
+                                  c.lane = l;
+                                  c.kind = rng.Range(4);
+                                  break;
+                              }
+                          }
+                      }
+                      if (!pick.on && nitro < 80 && rng.Range(100) < 40) {
+                          pick.on = true;
+                          pick.y = -14;
+                          pick.lane = free_lane;
+                      }
+                  }
+                  // tabrakan
+                  float pl = px - 6, pr = px + 6, pt = (float)PY + 3, pb = (float)PY + CH - 3;
+                  for (auto& c : cars) {
+                      if (!c.on) continue;
+                      float cl = LaneX(c.lane) - 6.0f, cr = LaneX(c.lane) + 6.0f, ct = c.y + 3, cb = c.y + CH - 3;
+                      if (pr > cl && pl < cr && pb > ct && pt < cb && inv_ms <= 0) {
+                          c.on = false;
+                          lives--;
+                          inv_ms = 1500;
+                          hit_flash = 250;
+                          nitro_ms = 0;
+                          if (lives <= 0) {
+                              dead = true;
+                              dead_ms = 0;
+                          }
+                      }
+                  }
+                  if (pick.on) {
+                      float cl = LaneX(pick.lane) - 7.0f, cr = LaneX(pick.lane) + 7.0f;
+                      if (pr > cl && pl < cr && pb > pick.y && pt < pick.y + 12) {
+                          pick.on = false;
+                          nitro += 35;
+                          if (nitro > 100) nitro = 100;
+                      }
+                  }
+              }
+          };
+
+          inline void DrawCar(Canvas& cv, int x, int y, uint16_t body, uint16_t dark, uint16_t light, bool player, int flame) {
+              const uint16_t tire = Rgb(0x14, 0x14, 0x1C), glass = Rgb(0x7A, 0xD0, 0xFF), glass_d = Rgb(0x2A, 0x5A, 0x90);
+              if (flame > 0) {
+                  for (int i = 0; i < flame; i++) {
+                      int wdt = 8 - i * 8 / flame;
+                      cv.Rect(x + 8 - wdt / 2, y + 28 + i, wdt > 0 ? wdt : 1, 1, i < flame / 2 ? Rgb(0xFF, 0xE0, 0x60) : Rgb(0xFF, 0x60, 0x20));
+                  }
+              }
+              cv.Rect(x - 1, y + 4, 3, 7, tire);
+              cv.Rect(x + 14, y + 4, 3, 7, tire);
+              cv.Rect(x - 1, y + 19, 3, 7, tire);
+              cv.Rect(x + 14, y + 19, 3, 7, tire);
+              cv.Rect(x + 2, y, 12, 28, body);
+              cv.Rect(x, y + 3, 16, 22, body);
+              cv.Rect(x + 1, y + 1, 14, 1, light);
+              cv.Rect(x, y + 24, 16, 1, dark);
+              cv.Rect(x + 2, y + 27, 12, 1, dark);
+              cv.Rect(x + 3, y + 8, 10, 6, glass);
+              cv.Rect(x + 3, y + 12, 10, 2, glass_d);
+              cv.Rect(x + 4, y + 18, 8, 4, glass_d);
+              cv.Rect(x + 2, y + 2, 2, 2, Rgb(0xFF, 0xF0, 0xA0));
+              cv.Rect(x + 12, y + 2, 2, 2, Rgb(0xFF, 0xF0, 0xA0));
+              if (player) {
+                  cv.Rect(x + 6, y, 1, 8, Rgb(0xFF, 0xFF, 0xFF));
+                  cv.Rect(x + 9, y, 1, 8, Rgb(0xFF, 0xFF, 0xFF));
+                  cv.Rect(x + 6, y + 22, 1, 5, Rgb(0xFF, 0xFF, 0xFF));
+                  cv.Rect(x + 9, y + 22, 1, 5, Rgb(0xFF, 0xFF, 0xFF));
+              }
+          }
+
+          inline void RenderRacing(uint16_t* buf, int w, int h, const Racing& r, bool paused, int phase) {
+              const int W = 128, H = 160;
+              const uint16_t grass = Rgb(0x2E, 0x8A, 0x3A), grass2 = Rgb(0x34, 0x98, 0x40), asphalt = Rgb(0x3A, 0x3E, 0x4A);
+              Fill(buf, w, h, grass, grass);
+              Canvas cv(buf, w, h, (w - W) / 2, (h - H) / 2);
+              int off = (int)r.road;
+              for (int y = 0; y < H; y++)
+                  if ((((y + off) / 16) & 1) == 0) cv.Rect(0, y, W, 1, grass2);
+              cv.Rect(Racing::RX, 0, 3 * Racing::LW, H, asphalt);
+              // tepi jalan (merah putih)
+              for (int y = 0; y < H; y++) {
+                  uint16_t c = (((y + off) / 8) & 1) ? Rgb(0xE8, 0x30, 0x30) : Rgb(0xF4, 0xF4, 0xF4);
+                  cv.Rect(Racing::RX - 3, y, 3, 1, c);
+                  cv.Rect(Racing::RX + 3 * Racing::LW, y, 3, 1, c);
+              }
+              // garis lajur
+              for (int l = 1; l < 3; l++)
+                  for (int y = -16; y < H; y += 20) {
+                      int yy = y + (off % 20);
+                      cv.Rect(Racing::RX + l * Racing::LW - 1, yy, 2, 10, Rgb(0xE8, 0xE8, 0xD0));
+                  }
+              // pohon
+              for (int i = 0; i < 4; i++) {
+                  int ty = ((i * 47 - off) % 188 + 188) % 188 - 20;
+                  cv.Rect(6, ty + 8, 2, 4, Rgb(0x6A, 0x3E, 0x1A));
+                  Circle(cv, 7, ty + 4, 5, Rgb(0x1E, 0x6A, 0x2A), true);
+                  Circle(cv, 6, ty + 3, 3, Rgb(0x3C, 0xA8, 0x48), true);
+                  int ty2 = ((i * 53 + 20 - off) % 188 + 188) % 188 - 20;
+                  cv.Rect(120, ty2 + 8, 2, 4, Rgb(0x6A, 0x3E, 0x1A));
+                  Circle(cv, 121, ty2 + 4, 5, Rgb(0x1E, 0x6A, 0x2A), true);
+                  Circle(cv, 120, ty2 + 3, 3, Rgb(0x3C, 0xA8, 0x48), true);
+              }
+              // nitro pickup
+              if (r.pick.on) {
+                  int cx = Racing::LaneX(r.pick.lane), cy = (int)r.pick.y;
+                  cv.Rect(cx - 5, cy, 10, 12, Rgb(0x1A, 0x4A, 0xC8));
+                  cv.Rect(cx - 4, cy + 1, 8, 10, Rgb(0x4A, 0xB0, 0xFF));
+                  cv.Rect(cx - 2, cy - 2, 4, 2, Rgb(0xC0, 0xC0, 0xD0));
+                  DrawCentered(cv, "N", cx, cy + 3, 1, Rgb(0xFF, 0xFF, 0xFF));
+              }
+              // mobil lawan
+              static const uint16_t cb[4] = {Rgb(0x3A, 0x7A, 0xFF), Rgb(0xFF, 0xD2, 0x3A), Rgb(0xB0, 0x5A, 0xFF), Rgb(0xE8, 0xE8, 0xE8)};
+              static const uint16_t cd[4] = {Rgb(0x1E, 0x40, 0x90), Rgb(0xA0, 0x80, 0x10), Rgb(0x60, 0x2A, 0xA0), Rgb(0x90, 0x90, 0x98)};
+              for (const auto& c : r.cars) {
+                  if (!c.on) continue;
+                  DrawCar(cv, Racing::LaneX(c.lane) - 8, (int)c.y, cb[c.kind & 3], cd[c.kind & 3], Rgb(0xFF, 0xFF, 0xFF), false, 0);
+              }
+              // mobil pemain
+              bool blink = r.inv_ms > 0 && ((r.t_ms / 90) & 1);
+              if (!blink) {
+                  int fl = r.nitro_ms > 0 ? 10 + (r.t_ms / 40) % 5 : 0;
+                  DrawCar(cv, (int)r.px - 8, Racing::PY, Rgb(0xE8, 0x2A, 0x3A), Rgb(0x8A, 0x10, 0x20), Rgb(0xFF, 0x80, 0x90), true, fl);
+              }
+              if (r.nitro_ms > 0) {  // garis kecepatan
+                  for (int i = 0; i < 10; i++) {
+                      int lx = Racing::RX + 4 + (i * 29) % 88, ly = ((i * 41 + r.t_ms / 4) % 160);
+                      cv.Rect(lx, ly, 1, 10, Rgb(0xA8, 0xD8, 0xFF));
+                  }
+              }
+              if (r.hit_flash > 0) cv.Rect(0, 16, W, 3, Rgb(0xFF, 0x30, 0x30));
+              // HUD
+              char s[24];
+              snprintf(s, sizeof(s), "%d M", r.score);
+              char t[24];
+              snprintf(t, sizeof(t), "TOP %d", r.best);
+              Hud(cv, W, s, t, Rgb(0xFF, 0xB0, 0x00), Rgb(0x5A, 0xE0, 0xFF));
+              // nyawa
+              for (int i = 0; i < r.lives; i++) DrawHeart(cv, 4 + i * 10, 20, 1, Rgb(0xFF, 0x4A, 0x5A));
+              // meteran nitro
+              cv.Rect(W - 10, 22, 6, 62, Rgb(0x0B, 0x10, 0x26));
+              int nh = (int)(r.nitro * 58 / 100);
+              cv.Rect(W - 9, 23 + 60 - 2 - nh, 4, nh, r.nitro_ms > 0 ? Rgb(0xFF, 0xD2, 0x3A) : Rgb(0x4A, 0xB0, 0xFF));
+              cv.Rect(W - 10, 22 + 62 * 70 / 100, 6, 1, Rgb(0xF2, 0xF6, 0xFF));
+              DrawText(cv, "N", W - 9, 86, 1, Rgb(0x4A, 0xB0, 0xFF));
+              if (!r.started) {
+                  Banner(cv, W, 54, 54, Rgb(0xFF, 0xB0, 0x00));
+                  DrawCentered(cv, "NITRO RACING", W / 2, 61, 1, Rgb(0xFF, 0xD2, 0x3A));
+                  if (phase) DrawCentered(cv, "TEKAN AKSI", W / 2, 74, 1, Rgb(0xF2, 0xF6, 0xFF));
+                  DrawCentered(cv, "AKSI1: NITRO", W / 2, 87, 1, Rgb(0x90, 0xA0, 0xD0));
+                  DrawCentered(cv, "AKSI2: REM", W / 2, 97, 1, Rgb(0x90, 0xA0, 0xD0));
+              }
+              if (r.dead) {
+                  Banner(cv, W, 54, 52, Rgb(0xFF, 0x4A, 0x5A));
+                  DrawCentered(cv, "GAME OVER", W / 2, 61, 2, Rgb(0xFF, 0x4A, 0x5A));
+                  snprintf(s, sizeof(s), "JARAK %d M", r.score);
+                  DrawCentered(cv, s, W / 2, 80, 1, Rgb(0xFF, 0xB0, 0x00));
+                  if (phase && r.dead_ms >= 500) DrawCentered(cv, "AKSI: ULANG", W / 2, 92, 1, Rgb(0xF2, 0xF6, 0xFF));
+              }
+              if (paused) {
+                  Banner(cv, W, 66, 28, Rgb(0x5A, 0xE0, 0xFF));
+                  DrawCentered(cv, "JEDA", W / 2, 74, 2, Rgb(0x5A, 0xE0, 0xFF));
+              }
+          }
+
+          // ================================================================ GAME ROOM
+
+          enum GameId { kGHangman = 0, kGSnake, kGSokoban, kGFlappy, kGStack, kGDino, kGRacing, kGDice, kGCoin, kGPasir, kGameCount };
+          static const char* const kGameNames[kGameCount] = {"HANGMAN", "SNAKE", "SOKOBAN", "FLAPPY BIRB", "STACK TOWER", "DINO RUN", "NITRO RACING", "DADU", "KOIN", "JAM PASIR"};
+
+          inline void DrawIcon(Canvas& cv, int id, int cx, int cy) {
+              const uint16_t white = Rgb(0xF2, 0xF6, 0xFF), line = Rgb(0x10, 0x14, 0x30);
+              switch (id) {
+                  case kGHangman: {
+                      const uint16_t wood = Rgb(0xC8, 0x8A, 0x4A);
+                      cv.Rect(cx - 9, cy + 8, 18, 2, wood);
+                      cv.Rect(cx - 6, cy - 9, 2, 18, wood);
+                      cv.Rect(cx - 6, cy - 9, 12, 2, wood);
+                      cv.Rect(cx + 4, cy - 7, 1, 3, white);
+                      Circle(cv, cx + 4, cy - 1, 3, Rgb(0xFF, 0x7A, 0xB0), false);
+                      cv.Rect(cx + 4, cy + 2, 1, 5, Rgb(0xFF, 0x7A, 0xB0));
+                      break;
+                  }
+                  case kGSnake: {
+                      const uint16_t g = Rgb(0x3C, 0xD2, 0x50), gd = Rgb(0x1E, 0x8A, 0x34);
+                      cv.Rect(cx - 9, cy + 2, 12, 4, g);
+                      cv.Rect(cx - 9, cy - 4, 4, 10, g);
+                      cv.Rect(cx - 9, cy - 4, 12, 4, g);
+                      cv.Rect(cx - 9, cy + 5, 12, 1, gd);
+                      cv.Rect(cx + 1, cy - 6, 5, 6, Rgb(0xB8, 0xFF, 0x60));
+                      cv.Px(cx + 4, cy - 4, line);
+                      Circle(cv, cx + 6, cy + 5, 3, Rgb(0xFF, 0x3A, 0x4A), true);
+                      break;
+                  }
+                  case kGSokoban: {
+                      const uint16_t wood = Rgb(0xD8, 0x8A, 0x2E), wd = Rgb(0x8A, 0x4E, 0x14);
+                      cv.Rect(cx - 8, cy - 8, 16, 16, wood);
+                      cv.Rect(cx - 8, cy - 8, 16, 1, Rgb(0xF2, 0xB4, 0x5A));
+                      cv.Rect(cx - 8, cy + 7, 16, 1, wd);
+                      for (int i = 0; i < 14; i++) {
+                          cv.Px(cx - 7 + i, cy - 7 + i, wd);
+                          cv.Px(cx + 6 - i, cy - 7 + i, wd);
+                      }
+                      cv.Rect(cx - 8, cy - 8, 16, 1, wd);
+                      break;
+                  }
+                  case kGFlappy: {
+                      cv.Rect(cx + 4, cy - 10, 6, 7, Rgb(0x4C, 0xC8, 0x3A));
+                      cv.Rect(cx + 3, cy - 4, 8, 3, Rgb(0x2A, 0x82, 0x1E));
+                      cv.Rect(cx + 4, cy + 4, 6, 7, Rgb(0x4C, 0xC8, 0x3A));
+                      cv.Rect(cx + 3, cy + 3, 8, 3, Rgb(0x2A, 0x82, 0x1E));
+                      Circle(cv, cx - 3, cy, 6, Rgb(0xFF, 0xD2, 0x3A), true);
+                      cv.Rect(cx - 1, cy - 3, 3, 3, white);
+                      cv.Px(cx + 1, cy - 2, line);
+                      cv.Rect(cx + 2, cy, 4, 2, Rgb(0xFF, 0x6A, 0x20));
+                      cv.Rect(cx - 7, cy + 1, 4, 2, Rgb(0xFF, 0xF0, 0xA0));
+                      break;
+                  }
+                  case kGStack: {
+                      for (int i = 0; i < 4; i++) {
+                          int wdt = 16 - (i == 1 ? 3 : (i == 3 ? 5 : 0));
+                          int xx = cx - wdt / 2 + (i == 1 ? 2 : (i == 3 ? -1 : 0));
+                          cv.Rect(xx, cy + 6 - i * 5, wdt, 5, Hsv(210 + i * 40, 170, 230));
+                          cv.Rect(xx, cy + 6 - i * 5, wdt, 1, Hsv(210 + i * 40, 80, 255));
+                      }
+                      break;
+                  }
+                  case kGDino: {
+                      const uint16_t fg = Rgb(0xB0, 0xB8, 0xC8);
+                      auto map = [&](char ch) -> uint16_t { return ch == 'W' ? Rgb(0x10, 0x14, 0x30) : fg; };
+                      Art(cv, kDinoHead, 17, cx - 9, cy - 10, map);
+                      Art(cv, kDinoLegA, 3, cx - 9, cy + 7, map);
+                      break;
+                  }
+                  case kGRacing: {
+                      DrawCar(cv, cx - 8, cy - 11, Rgb(0xE8, 0x2A, 0x3A), Rgb(0x8A, 0x10, 0x20), Rgb(0xFF, 0x80, 0x90), true, 0);
+                      break;
+                  }
+                  case kGDice: {
+                      cv.Rect(cx - 8, cy - 8, 16, 16, white);
+                      cv.Rect(cx - 8, cy + 7, 16, 1, Rgb(0x9A, 0xA4, 0xC0));
+                      cv.Rect(cx - 5, cy - 5, 3, 3, line);
+                      cv.Rect(cx + 2, cy - 5, 3, 3, line);
+                      cv.Rect(cx - 1, cy - 1, 3, 3, line);
+                      cv.Rect(cx - 5, cy + 2, 3, 3, line);
+                      cv.Rect(cx + 2, cy + 2, 3, 3, line);
+                      break;
+                  }
+                  case kGCoin: {
+                      Circle(cv, cx, cy, 9, Rgb(0xC8, 0x8A, 0x10), true);
+                      Circle(cv, cx, cy, 7, Rgb(0xFF, 0xD2, 0x3A), true);
+                      Circle(cv, cx, cy, 5, Rgb(0xE0, 0xA0, 0x20), false);
+                      cv.Rect(cx - 1, cy - 3, 2, 6, Rgb(0xE0, 0xA0, 0x20));
+                      break;
+                  }
+                  default: {  // jam pasir
+                      const uint16_t fr = Rgb(0xC8, 0x8A, 0x4A), sand = Rgb(0xFF, 0xD2, 0x70);
+                      cv.Rect(cx - 8, cy - 10, 16, 2, fr);
+                      cv.Rect(cx - 8, cy + 8, 16, 2, fr);
+                      for (int i = 0; i < 8; i++) {
+                          cv.Rect(cx - 7 + i, cy - 8 + i, 15 - 2 * i, 1, Rgb(0xA8, 0xD8, 0xF0));
+                          cv.Rect(cx - 7 + i, cy + 7 - i, 15 - 2 * i, 1, Rgb(0xA8, 0xD8, 0xF0));
+                      }
+                      cv.Rect(cx - 3, cy - 6, 7, 2, sand);
+                      cv.Rect(cx - 5, cy + 5, 11, 3, sand);
+                      cv.Rect(cx, cy - 1, 1, 6, sand);
+                      break;
+                  }
+              }
+          }
+
+          // info = teks kecil di bar bawah untuk game terpilih (misalnya rekor), boleh kosong
+          inline void RenderRoom(uint16_t* buf, int w, int h, int sel, int phase, const char* info) {
+              const int W = 128, H = 160;
+              VGrad(buf, w, h, 0, h, 0x1A, 0x10, 0x44, 0x08, 0x08, 0x20);
+              Canvas cv(buf, w, h, (w - W) / 2, (h - H) / 2);
+              DrawCentered(cv, "GAME ROOM", W / 2, 4, 2, Rgb(0xFF, 0x7A, 0xB0), Rgb(0x50, 0x10, 0x30), true);
+              const int TW = 38, TH = 28, GX = 3, GYY = 3, X0 = 4, Y0 = 22;
+              for (int i = 0; i < kGameCount; i++) {
+                  int col = i % 3, row = i / 3;
+                  int x = X0 + col * (TW + GX), y = Y0 + row * (TH + GYY);
+                  bool on = (i == sel);
+                  cv.Rect(x, y, TW, TH, on ? Rgb(0x32, 0x2A, 0x7A) : Rgb(0x14, 0x18, 0x3A));
+                  uint16_t edge = on ? (phase ? Rgb(0xFF, 0xD2, 0x3A) : Rgb(0xFF, 0x8A, 0x20)) : Rgb(0x2A, 0x34, 0x6A);
+                  cv.Rect(x, y, TW, 2, edge);
+                  cv.Rect(x, y + TH - 2, TW, 2, edge);
+                  cv.Rect(x, y, 2, TH, edge);
+                  cv.Rect(x + TW - 2, y, 2, TH, edge);
+                  DrawIcon(cv, i, x + TW / 2, y + TH / 2);
+              }
+              cv.Rect(0, H - 16, W, 16, Rgb(0x0B, 0x10, 0x26));
+              cv.Rect(0, H - 16, W, 1, Rgb(0x2E, 0x4A, 0x9A));
+              DrawText(cv, kGameNames[sel], 4, H - 12, 1, Rgb(0xFF, 0xD2, 0x3A));
+              if (info != nullptr && info[0] != 0) DrawText(cv, info, W - 4 - TextWidth(info, 1), H - 12, 1, Rgb(0x5A, 0xE0, 0xFF));
+          }
+
+
+          }  // namespace fun
+          CPP12
+          cat > main/boards/bread-compact-wifi-lcd/cuaca.h <<'CPP13'
+          #pragma once
+
+          // Alat suara cuaca: XiaoZhi bisa menjawab cuaca kota mana pun (bawaan Cianjur)
+          // dengan data langsung dari Open-Meteo.
+          void RegisterCuaca();
+          CPP13
+          cat > main/boards/bread-compact-wifi-lcd/cuaca.cc <<'CPP14'
+          #include "cuaca.h"
+
+          #include "board.h"
+          #include "mcp_server.h"
+
+          #include <cJSON.h>
+          #include <esp_log.h>
+
+          #include <cmath>
+          #include <cstdio>
+          #include <string>
+
+          #define TAG "Cuaca"
+
+          static std::string Json(cJSON* obj) {
+              char* s = cJSON_PrintUnformatted(obj);
+              std::string out = s ? s : "{}";
+              if (s) {
+                  cJSON_free(s);
+              }
+              cJSON_Delete(obj);
+              return out;
+          }
+
+          static std::string Fail(const char* message) {
+              cJSON* o = cJSON_CreateObject();
+              cJSON_AddBoolToObject(o, "success", false);
+              cJSON_AddStringToObject(o, "error", message);
+              return Json(o);
+          }
+
+          static std::string UrlEncode(const std::string& in) {
+              static const char* hex = "0123456789ABCDEF";
+              std::string out;
+              for (unsigned char c : in) {
+                  if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_' || c == '.') {
+                      out.push_back((char)c);
+                  } else {
+                      out.push_back('%');
+                      out.push_back(hex[c >> 4]);
+                      out.push_back(hex[c & 15]);
+                  }
+              }
+              return out;
+          }
+
+          static bool HttpGet(const std::string& url, std::string& body) {
+              auto network = Board::GetInstance().GetNetwork();
+              if (network == nullptr) {
+                  return false;
+              }
+              auto http = network->CreateHttp(0);
+              http->SetHeader("User-Agent", "Tiara-ESP32");
+              if (auto opened = http->Open("GET", url); !opened) {
+                  return false;
+              }
+              auto status = http->GetStatusCode();
+              if (!status || *status != 200) {
+                  http->Close();
+                  return false;
+              }
+              body = http->ReadAll();
+              http->Close();
+              return true;
+          }
+
+          static const char* KondisiLangit(int code) {
+              switch (code) {
+                  case 0: return "cerah";
+                  case 1: return "cerah berawan";
+                  case 2: return "berawan sebagian";
+                  case 3: return "mendung";
+                  case 45:
+                  case 48: return "berkabut";
+                  case 51:
+                  case 53:
+                  case 55:
+                  case 56:
+                  case 57: return "gerimis";
+                  case 61:
+                  case 63: return "hujan";
+                  case 65:
+                  case 66:
+                  case 67: return "hujan lebat";
+                  case 71:
+                  case 73:
+                  case 75:
+                  case 77:
+                  case 85:
+                  case 86: return "bersalju";
+                  case 80:
+                  case 81: return "hujan sesaat";
+                  case 82: return "hujan sangat lebat";
+                  case 95:
+                  case 96:
+                  case 99: return "hujan petir";
+                  default: return "tidak diketahui";
+              }
+          }
+
+          static double Num(cJSON* o, const char* key, double def = 0) {
+              cJSON* v = cJSON_GetObjectItem(o, key);
+              return cJSON_IsNumber(v) ? v->valuedouble : def;
+          }
+
+          // Nilai pada indeks i dari array (daily)
+          static double ArrNum(cJSON* o, const char* key, int i, double def = 0) {
+              cJSON* arr = cJSON_GetObjectItem(o, key);
+              cJSON* v = cJSON_IsArray(arr) ? cJSON_GetArrayItem(arr, i) : nullptr;
+              return cJSON_IsNumber(v) ? v->valuedouble : def;
+          }
+
+          void RegisterCuaca() {
+              McpServer::GetInstance().AddTool("self.weather.get",
+                  "Get the REAL current weather and forecast for any city, with live data from Open-Meteo. "
+                  "ALWAYS use this tool for any question about weather, rain, temperature or whether to bring an umbrella, "
+                  "instead of any other weather source. Leave 'city' empty for the person's home, Cianjur. "
+                  "Pass the city name the person said (for example Sukabumi, Bandung, Jakarta, Tokyo). "
+                  "'day' is 0 for today (also gives the current conditions), 1 for tomorrow, 2 for the day after tomorrow. "
+                  "Answer briefly in Indonesian: the condition, the temperature, and the chance of rain.",
+                  PropertyList({
+                      Property("city", kPropertyTypeString, std::string("")),
+                      Property("day", kPropertyTypeInteger, 0, 0, 2),
+                  }),
+                  [](const PropertyList& p) -> ReturnValue {
+                      std::string city = p["city"].value<std::string>();
+                      int day = p["day"].value<int>();
+                      if (day < 0) day = 0;
+                      if (day > 2) day = 2;
+                      if (city.size() > 40) city.resize(40);
+
+                      double lat = -6.82, lon = 107.14;
+                      std::string nama = "Cianjur";
+                      bool bawaan = city.empty();
+                      for (auto& c : city) {
+                          if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+                      }
+                      if (city == "cianjur") {
+                          bawaan = true;
+                      }
+                      if (!bawaan) {
+                          std::string g;
+                          if (!HttpGet("https://geocoding-api.open-meteo.com/v1/search?count=1&language=id&format=json&name=" + UrlEncode(city), g)) {
+                              return Fail("Gagal mencari lokasi. Periksa koneksi internet.");
+                          }
+                          cJSON* root = cJSON_Parse(g.c_str());
+                          cJSON* res = root ? cJSON_GetObjectItem(root, "results") : nullptr;
+                          cJSON* first = cJSON_IsArray(res) ? cJSON_GetArrayItem(res, 0) : nullptr;
+                          if (!cJSON_IsObject(first)) {
+                              if (root) cJSON_Delete(root);
+                              return Fail("Kota tidak ditemukan. Minta orangnya menyebut nama kota yang lain.");
+                          }
+                          lat = Num(first, "latitude");
+                          lon = Num(first, "longitude");
+                          cJSON* n = cJSON_GetObjectItem(first, "name");
+                          nama = cJSON_IsString(n) ? n->valuestring : city;
+                          cJSON_Delete(root);
+                      }
+
+                      char url[400];
+                      snprintf(url, sizeof(url),
+                               "https://api.open-meteo.com/v1/forecast?latitude=%.3f&longitude=%.3f"
+                               "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,precipitation"
+                               "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum"
+                               "&forecast_days=3&timezone=auto",
+                               lat, lon);
+                      std::string body;
+                      if (!HttpGet(url, body)) {
+                          return Fail("Gagal mengambil data cuaca. Periksa koneksi internet.");
+                      }
+                      cJSON* root = cJSON_Parse(body.c_str());
+                      if (root == nullptr) {
+                          return Fail("Data cuaca tidak bisa dibaca.");
+                      }
+                      cJSON* cur = cJSON_GetObjectItem(root, "current");
+                      cJSON* daily = cJSON_GetObjectItem(root, "daily");
+                      if (!cJSON_IsObject(cur) || !cJSON_IsObject(daily)) {
+                          cJSON_Delete(root);
+                          return Fail("Data cuaca tidak lengkap.");
+                      }
+
+                      cJSON* o = cJSON_CreateObject();
+                      cJSON_AddBoolToObject(o, "success", true);
+                      cJSON_AddStringToObject(o, "city", nama.c_str());
+                      cJSON_AddStringToObject(o, "day", day == 0 ? "hari ini" : (day == 1 ? "besok" : "lusa"));
+                      if (day == 0) {
+                          cJSON_AddNumberToObject(o, "now_temperature_c", std::round(Num(cur, "temperature_2m")));
+                          cJSON_AddNumberToObject(o, "now_feels_like_c", std::round(Num(cur, "apparent_temperature")));
+                          cJSON_AddNumberToObject(o, "now_humidity_percent", Num(cur, "relative_humidity_2m"));
+                          cJSON_AddNumberToObject(o, "now_wind_kmh", std::round(Num(cur, "wind_speed_10m")));
+                          cJSON_AddStringToObject(o, "now_condition", KondisiLangit((int)Num(cur, "weather_code")));
+                          cJSON_AddBoolToObject(o, "raining_now", Num(cur, "precipitation") > 0.0);
+                      }
+                      cJSON_AddStringToObject(o, "condition", KondisiLangit((int)ArrNum(daily, "weather_code", day)));
+                      cJSON_AddNumberToObject(o, "max_c", std::round(ArrNum(daily, "temperature_2m_max", day)));
+                      cJSON_AddNumberToObject(o, "min_c", std::round(ArrNum(daily, "temperature_2m_min", day)));
+                      cJSON_AddNumberToObject(o, "rain_chance_percent", ArrNum(daily, "precipitation_probability_max", day));
+                      cJSON_AddNumberToObject(o, "rain_mm", std::round(ArrNum(daily, "precipitation_sum", day) * 10) / 10);
+                      cJSON_Delete(root);
+                      ESP_LOGI(TAG, "Cuaca %s hari ke-%d", nama.c_str(), day);
+                      return Json(o);
+                  });
+          }
+          CPP14
           cat > /tmp/bell.b64 <<'B64END'
           T2dnUwACAAAAAAAAAAAU5RnJAAAAAHWiW5QBE09wdXNIZWFkAQE4AYC7AAAAAABPZ2dTAAAAAAAAAAAAABTlGckBAAAATPzy8wE+
           T3B1c1RhZ3MNAAAATGF2ZjYwLjE2LjEwMAEAAAAdAAAAZW5jb2Rlcj1MYXZjNjAuMzEuMTAyIGxpYm9wdXNPZ2dTAABAvwAAAAAA
@@ -2780,11 +5675,57 @@ jobs:
                     "#define VOLUME_DOWN_BUTTON_GPIO GPIO_NUM_11\n"
                     "#define TALK_BUTTON_GPIO        GPIO_NUM_12\n"
                     "#define SLEEP_BUTTON_GPIO       GPIO_NUM_13\n"
-                    "#define BATTERY_ADC_CHANNEL     ADC_CHANNEL_0   // GPIO 1\n", "config.h tombol")
+                    "#define BATTERY_ADC_CHANNEL     ADC_CHANNEL_0   // GPIO 1\n"
+                    "#define GAME_UP_GPIO            GPIO_NUM_8\n"
+                    "#define GAME_DOWN_GPIO          GPIO_NUM_9\n"
+                    "#define GAME_LEFT_GPIO          GPIO_NUM_14\n"
+                    "#define GAME_RIGHT_GPIO         GPIO_NUM_17\n"
+                    "#define GAME_ACTION_GPIO        GPIO_NUM_2\n"
+                    "#define GAME_ACTION2_GPIO       GPIO_NUM_38\n", "config.h tombol")
           tulis(D + "config.h", h)
 
           # ---------- compact_wifi_board_lcd.cc ----------
           c = baca(D + "compact_wifi_board_lcd.cc")
+
+          PEMBUNGKUS = '''// Meneruskan emosi XiaoZhi ke wajah Tiara.
+          class TiaraDisplay : public SpiLcdDisplay {
+          public:
+              using SpiLcdDisplay::SpiLcdDisplay;
+              bool SetEmotion(const char* emotion) override {
+                  Wajah::SetEmosi(emotion);
+                  return SpiLcdDisplay::SetEmotion(emotion);
+              }
+          };
+
+          // Mengukur kerasnya suara keluar untuk lip-sync.
+          class TiaraCodecSimplex : public NoAudioCodecSimplex {
+          public:
+              using NoAudioCodecSimplex::NoAudioCodecSimplex;
+
+          protected:
+              int Write(const int16_t* data, int samples) override {
+                  Wajah::MasukSuara(data, samples);
+                  return NoAudioCodecSimplex::Write(data, samples);
+              }
+          };
+
+          class TiaraCodecDuplex : public NoAudioCodecDuplex {
+          public:
+              using NoAudioCodecDuplex::NoAudioCodecDuplex;
+
+          protected:
+              int Write(const int16_t* data, int samples) override {
+                  Wajah::MasukSuara(data, samples);
+                  return NoAudioCodecDuplex::Write(data, samples);
+              }
+          };
+
+          '''
+          c = ganti(c, "class CompactWifiBoardLCD : public WifiBoard {",
+                    PEMBUNGKUS + "class CompactWifiBoardLCD : public WifiBoard {", "pembungkus")
+          c = ganti(c, "display_ = new SpiLcdDisplay(", "display_ = new TiaraDisplay(", "display baru")
+          c = ganti(c, "static NoAudioCodecSimplex audio_codec(", "static TiaraCodecSimplex audio_codec(", "codec simplex")
+          c = ganti(c, "static NoAudioCodecDuplex audio_codec(", "static TiaraCodecDuplex audio_codec(", "codec duplex")
 
           c = ganti(c, '#include "config.h"\n',
                     '#include "config.h"\n'
@@ -2793,6 +5734,8 @@ jobs:
                     '#include "screensaver.h"\n'
                     '#include "alarm_manager.h"\n'
                     '#include "hiburan.h"\n'
+                    '#include "cuaca.h"\n'
+                    '#include "wajah.h"\n'
                     '#include "settings.h"\n'
                     '\n'
                     '#include <freertos/FreeRTOS.h>\n'
@@ -2822,6 +5765,12 @@ jobs:
                     "    Button up_button_;\n"
                     "    Button down_button_;\n"
                     "    Button sleep_button_;\n"
+                    "    Button game_up_button_;\n"
+                    "    Button game_down_button_;\n"
+                    "    Button game_left_button_;\n"
+                    "    Button game_right_button_;\n"
+                    "    Button game_action_button_;\n"
+                    "    Button game_action2_button_;\n"
                     "    Screensaver* screensaver_ = nullptr;\n"
                     "    AlarmManager* alarm_ = nullptr;\n"
                     "    Hiburan* hiburan_ = nullptr;", "anggota")
@@ -2831,7 +5780,13 @@ jobs:
                     "        talk_button_(TALK_BUTTON_GPIO),\n"
                     "        up_button_(VOLUME_UP_BUTTON_GPIO),\n"
                     "        down_button_(VOLUME_DOWN_BUTTON_GPIO),\n"
-                    "        sleep_button_(SLEEP_BUTTON_GPIO) {", "konstruktor")
+                    "        sleep_button_(SLEEP_BUTTON_GPIO),\n"
+                    "        game_up_button_(GAME_UP_GPIO),\n"
+                    "        game_down_button_(GAME_DOWN_GPIO),\n"
+                    "        game_left_button_(GAME_LEFT_GPIO),\n"
+                    "        game_right_button_(GAME_RIGHT_GPIO),\n"
+                    "        game_action_button_(GAME_ACTION_GPIO),\n"
+                    "        game_action2_button_(GAME_ACTION2_GPIO) {", "konstruktor")
 
           METODE = """bool Game(Hiburan::Tombol tombol) {
                   return hiburan_ != nullptr && hiburan_->OnButton(tombol);
@@ -2929,6 +5884,16 @@ jobs:
                   sleep_button_.OnClick([this]() {
                       if (!Game(Hiburan::Tombol::kTidur)) MasukDeepSleep();
                   });
+                  sleep_button_.OnLongPress([this]() {
+                      if (hiburan_ != nullptr) hiburan_->OnTidurPanjang();
+                  });
+                  // Lima tombol khusus game: bereaksi saat ditekan (bukan dilepas) agar game terasa responsif.
+                  game_up_button_.OnPressDown([this]() { Activity(); Game(Hiburan::Tombol::kAtas); });
+                  game_down_button_.OnPressDown([this]() { Activity(); Game(Hiburan::Tombol::kBawah); });
+                  game_left_button_.OnPressDown([this]() { Activity(); Game(Hiburan::Tombol::kKiri); });
+                  game_right_button_.OnPressDown([this]() { Activity(); Game(Hiburan::Tombol::kKanan); });
+                  game_action_button_.OnPressDown([this]() { Activity(); Game(Hiburan::Tombol::kAksi); });
+                  game_action2_button_.OnPressDown([this]() { Activity(); Game(Hiburan::Tombol::kAksi2); });
           """
           c = ganti(c, "void InitializeButtons() {\n", METODE, "InitializeButtons")
           c = ganti(c, "boot_button_.OnClick([this]() {\n",
@@ -2936,6 +5901,8 @@ jobs:
 
           c = ganti(c, "        InitializeTools();\n",
                     "        InitializeTools();\n        screensaver_ = new Screensaver(display_);\n        alarm_ = new AlarmManager(display_);\n"
+                    "        new Wajah(display_);\n"
+                    "        RegisterCuaca();\n"
                     "        hiburan_ = new Hiburan(display_, [this]() {\n"
                     "            if (screensaver_ != nullptr) {\n"
                     "                screensaver_->NotifyActivity();\n"

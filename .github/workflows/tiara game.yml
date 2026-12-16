@@ -2099,6 +2099,7 @@ jobs:
           #include "display/display.h"
           #include "hiburan_core.h"
           #include "permainan.h"
+          #include "duet.h"
 
           // Hiburan di layar: Game Room (menu), hangman, snake, sokoban, flappy birb, stack tower,
           // dino run, nitro racing, dadu, koin, dan jam pasir.
@@ -2119,7 +2120,7 @@ jobs:
               bool OnTidurPanjang();
 
           private:
-              enum class Mode { kNone, kHangman, kSnake, kDice, kCoin, kHourglass, kRoom, kSokoban, kFlappy, kStack, kDino, kRacing };
+              enum class Mode { kNone, kHangman, kSnake, kDice, kCoin, kHourglass, kRoom, kSokoban, kFlappy, kStack, kDino, kRacing, kTtt, kAngka, kTangga, kSambung, kQ20 };
 
               static void TaskEntry(void* arg);
               void Loop();
@@ -2141,6 +2142,7 @@ jobs:
               void StartDiceLocked(int sides, int count);
               void StartHourglassLocked(int total_seconds, const char* label);
               bool BackLocked();            // tombol tidur: kembali ke Game Room atau tutup
+              bool VoiceGameRunningLocked() const;  // game yang masih ditunggu asisten (hangman, game kata, dll)
               void CloseOrRoomLocked();     // setelah game selesai sendiri
               void SaveBestLocked();
               void AddGameTool(const char* name, const char* desc, int id, const char* controls);
@@ -2196,6 +2198,11 @@ jobs:
               fun::Stack st_;
               fun::Dino dn_;
               fun::Racing rc_;
+              fun::Ttt ttt_;
+              fun::Angka ang_;
+              fun::Q20 q20_;
+              fun::Ladder lad_;
+              fun::Chain chn_;
               int sok_level_ = 0;
               int saved_lvl_ = 0;
               int saved_[fun::kGameCount] = {};  // rekor yang sudah tersimpan di memori
@@ -2283,7 +2290,91 @@ jobs:
               return Json(o);
           }
 
-          static const char* const kBestKey[fun::kGameCount] = {"b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9"};
+          // ---- keadaan game berdua untuk dilaporkan ke asisten
+          static const char* TttStatusName(int st) {
+              return st == 0 ? "playing" : (st == 1 ? "player_won" : (st == 2 ? "tiara_won" : "draw"));
+          }
+
+          static std::string TttJson(const fun::Ttt& t, const char* result, int tiara_cell) {
+              char bd[10];
+              t.BoardString(bd);
+              cJSON* o = cJSON_CreateObject();
+              cJSON_AddBoolToObject(o, "success", true);
+              if (result != nullptr) cJSON_AddStringToObject(o, "result", result);
+              cJSON_AddStringToObject(o, "board_row_major_cells_1_to_9", bd);
+              cJSON_AddStringToObject(o, "legend", "X = player, O = Tiara, dot = empty");
+              if (tiara_cell > 0) cJSON_AddNumberToObject(o, "tiara_played_cell", tiara_cell);
+              cJSON_AddStringToObject(o, "status", TttStatusName(t.status));
+              cJSON_AddNumberToObject(o, "player_wins", t.wins);
+              cJSON_AddNumberToObject(o, "tiara_wins", t.losses);
+              cJSON_AddNumberToObject(o, "draws", t.draws);
+              return Json(o);
+          }
+
+          static std::string AngkaJson(const fun::Angka& a, const char* result) {
+              cJSON* o = cJSON_CreateObject();
+              cJSON_AddBoolToObject(o, "success", true);
+              if (result != nullptr) cJSON_AddStringToObject(o, "result", result);
+              cJSON_AddNumberToObject(o, "tries_used", a.tries);
+              cJSON_AddNumberToObject(o, "tries_left", fun::Angka::kMax - a.tries);
+              cJSON_AddNumberToObject(o, "secret_is_at_least", a.lo);
+              cJSON_AddNumberToObject(o, "secret_is_at_most", a.hi);
+              cJSON_AddStringToObject(o, "status", a.status == 1 ? "playing" : (a.status == 2 ? "won" : "lost"));
+              if (a.status == 3) cJSON_AddNumberToObject(o, "secret", a.secret);
+              return Json(o);
+          }
+
+          static std::string Q20Json(const fun::Q20& q, const char* result) {
+              cJSON* o = cJSON_CreateObject();
+              cJSON_AddBoolToObject(o, "success", true);
+              if (result != nullptr) cJSON_AddStringToObject(o, "result", result);
+              cJSON_AddStringToObject(o, "category", q.cat);
+              cJSON_AddNumberToObject(o, "questions_used", q.n);
+              cJSON_AddNumberToObject(o, "questions_left", fun::Q20::kMax - q.n);
+              cJSON_AddStringToObject(o, "status", q.status == 1 ? "playing" : (q.status == 2 ? "player_won" : "tiara_won"));
+              return Json(o);
+          }
+
+          static std::string LadderJson(const fun::Ladder& l, const char* result) {
+              cJSON* o = cJSON_CreateObject();
+              cJSON_AddBoolToObject(o, "success", true);
+              if (result != nullptr) cJSON_AddStringToObject(o, "result", result);
+              cJSON_AddStringToObject(o, "target", l.target);
+              cJSON_AddStringToObject(o, "current_word", l.n > 0 ? l.w[l.n - 1] : "");
+              cJSON_AddNumberToObject(o, "steps", l.Steps());
+              cJSON_AddNumberToObject(o, "letters_different_from_target", l.LeftToTarget());
+              cJSON_AddStringToObject(o, "next_turn", l.NextWho() == 1 ? "player" : "tiara");
+              cJSON_AddStringToObject(o, "status", l.status == 1 ? "playing" : (l.status == 2 ? "won" : "not_started"));
+              char hist[160] = "";
+              size_t used = 0;
+              for (int i = 0; i < l.n; i++) {
+                  int k = snprintf(hist + used, sizeof(hist) - used, "%s%s", i ? ">" : "", l.w[i]);
+                  if (k < 0 || (size_t)k >= sizeof(hist) - used) break;
+                  used += (size_t)k;
+              }
+              cJSON_AddStringToObject(o, "ladder_so_far", hist);
+              return Json(o);
+          }
+
+          static std::string ChainJson(const fun::Chain& c, const char* result) {
+              cJSON* o = cJSON_CreateObject();
+              cJSON_AddBoolToObject(o, "success", true);
+              if (result != nullptr) cJSON_AddStringToObject(o, "result", result);
+              char need[2] = {c.NeedLetter(), 0};
+              cJSON_AddStringToObject(o, "next_word_must_start_with", need);
+              cJSON_AddStringToObject(o, "last_word", c.n > 0 ? c.w[c.n - 1] : "");
+              cJSON_AddNumberToObject(o, "player_words", c.pts_p);
+              cJSON_AddNumberToObject(o, "tiara_words", c.pts_t);
+              cJSON_AddStringToObject(o, "status", c.status == 1 ? "playing" : (c.status == 2 ? "ended" : "not_started"));
+              return Json(o);
+          }
+
+          static int WhoFrom(const std::string& s) {  // 2 = Tiara, 1 = pemain
+              return (s.find("tiara") != std::string::npos || s.find("Tiara") != std::string::npos || s.find("assistant") != std::string::npos) ? 2 : 1;
+          }
+
+          static const char* const kBestKey[fun::kGameCount] = {"b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "b10", "b11", "b12", "b13", "b14"};
+          static_assert(fun::kGameCount == 15, "tambah kunci kBestKey");
 
           Hiburan::Hiburan(Display* display, std::function<void()> keep_awake)
               : display_(display), keep_awake_(std::move(keep_awake)) {
@@ -2424,6 +2515,21 @@ jobs:
                   case Mode::kRacing:
                       fun::RenderRacing(px, w_, h_, rc_, busy_, phase);
                       break;
+                  case Mode::kTtt:
+                      fun::RenderTtt(px, w_, h_, ttt_, phase);
+                      break;
+                  case Mode::kAngka:
+                      fun::RenderAngka(px, w_, h_, ang_, phase);
+                      break;
+                  case Mode::kQ20:
+                      fun::RenderQ20(px, w_, h_, q20_, phase);
+                      break;
+                  case Mode::kTangga:
+                      fun::RenderLadder(px, w_, h_, lad_, phase);
+                      break;
+                  case Mode::kSambung:
+                      fun::RenderChain(px, w_, h_, chn_, phase);
+                      break;
                   default:
                       return;
               }
@@ -2547,6 +2653,26 @@ jobs:
                   case fun::kGCoin:
                       StartCoinLocked();
                       break;
+                  case fun::kGTtt:
+                      ttt_.Reset(rng_, 0);
+                      ShowLocked(Mode::kTtt);
+                      break;
+                  case fun::kGAngka:
+                      ang_.Reset(rng_);
+                      ShowLocked(Mode::kAngka);
+                      break;
+                  case fun::kGTangga:
+                      if (lad_.status == 2) lad_.status = 0;
+                      ShowLocked(Mode::kTangga);
+                      break;
+                  case fun::kGSambung:
+                      if (chn_.status == 2) chn_.status = 0;
+                      ShowLocked(Mode::kSambung);
+                      break;
+                  case fun::kGQ20:
+                      if (q20_.status >= 2) q20_.status = 0;
+                      ShowLocked(Mode::kQ20);
+                      break;
                   default:
                       StartHourglassLocked(300, "TIMER");
                       break;
@@ -2590,9 +2716,22 @@ jobs:
               }
           }
 
+          // Game yang masih ditunggu asisten lewat suara (agar percakapan bisa ditutup saat game ditinggalkan).
+          bool Hiburan::VoiceGameRunningLocked() const {
+              switch (mode_) {
+                  case Mode::kHangman: return !hm_.Finished();
+                  case Mode::kTtt: return ttt_.status == 0;
+                  case Mode::kAngka: return ang_.status == 1;
+                  case Mode::kQ20: return q20_.status == 1;
+                  case Mode::kTangga: return lad_.status == 1;
+                  case Mode::kSambung: return chn_.status == 1;
+                  default: return false;
+              }
+          }
+
           // Tombol tidur: dari game kembali ke Game Room, dari Game Room (atau game biasa) menutup.
           bool Hiburan::BackLocked() {
-              bool hangman_jalan = mode_ == Mode::kHangman && !hm_.Finished();
+              bool hangman_jalan = VoiceGameRunningLocked();
               if (mode_ == Mode::kRoom) {
                   HideLocked();
               } else {
@@ -2614,7 +2753,7 @@ jobs:
               const bool khusus = tombol == Tombol::kAtas || tombol == Tombol::kBawah || tombol == Tombol::kKiri ||
                                   tombol == Tombol::kKanan || tombol == Tombol::kAksi || tombol == Tombol::kAksi2;
               if (mode_ == Mode::kNone) {
-                  if (khusus) {  // tombol game ditekan saat tidak ada game: buka Game Room
+                  if (tombol == Tombol::kAksi || tombol == Tombol::kAksi2) {  // buka Game Room
                       OpenRoomLocked();
                       return true;
                   }
@@ -2631,20 +2770,10 @@ jobs:
               switch (mode_) {
                   case Mode::kRoom: {
                       int n = fun::kGameCount;
-                      if (tombol == Tombol::kKiri || tombol == Tombol::kNaik) {
+                      if (tombol == Tombol::kAtas || tombol == Tombol::kKiri || tombol == Tombol::kNaik) {
                           room_sel_ = (room_sel_ + n - 1) % n;
-                      } else if (tombol == Tombol::kKanan || tombol == Tombol::kTurun) {
+                      } else if (tombol == Tombol::kBawah || tombol == Tombol::kKanan || tombol == Tombol::kTurun) {
                           room_sel_ = (room_sel_ + 1) % n;
-                      } else if (tombol == Tombol::kBawah) {
-                          int t = room_sel_ + 3;
-                          room_sel_ = t >= n ? room_sel_ % 3 : t;
-                      } else if (tombol == Tombol::kAtas) {
-                          int t = room_sel_ - 3;
-                          if (t < 0) {
-                              t = room_sel_ + 9;
-                              if (t >= n) t -= 3;
-                          }
-                          room_sel_ = t;
                       } else if (tombol == Tombol::kAksi || tombol == Tombol::kAksi2) {
                           int id = room_sel_;
                           StartGameLocked(id);
@@ -2663,13 +2792,11 @@ jobs:
                           return khusus || tombol != Tombol::kBicara;
                       }
                       // Pemilih huruf dengan tombol (tanpa suara)
-                      if (tombol == Tombol::kNaik || tombol == Tombol::kKanan || tombol == Tombol::kAksi2) {
+                      if (tombol == Tombol::kBawah || tombol == Tombol::kNaik || tombol == Tombol::kKanan) {
                           hm_.MoveCursor(1);
-                      } else if (tombol == Tombol::kTurun || tombol == Tombol::kKiri) {
+                      } else if (tombol == Tombol::kAtas || tombol == Tombol::kTurun || tombol == Tombol::kKiri) {
                           hm_.MoveCursor(-1);
-                      } else if (tombol == Tombol::kAtas) {
-                          for (int i = 0; i < 5; i++) hm_.MoveCursor(-1);
-                      } else if (tombol == Tombol::kBawah) {
+                      } else if (tombol == Tombol::kAksi2) {
                           for (int i = 0; i < 5; i++) hm_.MoveCursor(1);
                       } else if (tombol == Tombol::kAksi) {
                           int count = 0;
@@ -2680,17 +2807,21 @@ jobs:
                       return true;
                   }
                   case Mode::kSnake:
-                      if (tombol == Tombol::kAtas) {
-                          sn_.Face(0);
+                      if (tombol == Tombol::kAtas || tombol == Tombol::kBawah) {
+                          if (sn_.over) {
+                              sn_.Reset(rng_);
+                              sn_paused_manual_ = false;
+                              sn_next_step_ms_ = NowMs() + 400;
+                          } else {
+                              sn_paused_manual_ = !sn_paused_manual_;
+                          }
                       } else if (tombol == Tombol::kKanan) {
                           sn_.Face(1);
-                      } else if (tombol == Tombol::kBawah) {
-                          sn_.Face(2);
                       } else if (tombol == Tombol::kKiri) {
                           sn_.Face(3);
-                      } else if (tombol == Tombol::kNaik) {
+                      } else if (tombol == Tombol::kNaik || (tombol == Tombol::kAksi && !sn_.over)) {
                           sn_.Turn(-1);
-                      } else if (tombol == Tombol::kTurun) {
+                      } else if (tombol == Tombol::kTurun || (tombol == Tombol::kAksi2 && !sn_.over)) {
                           sn_.Turn(1);
                       } else if (sn_.over) {  // tombol bicara atau aksi: ulang
                           sn_.Reset(rng_);
@@ -2727,11 +2858,12 @@ jobs:
                       else if (tombol == Tombol::kBawah) sk_.Press(Key::kDown);
                       else if (tombol == Tombol::kKiri) sk_.Press(Key::kLeft);
                       else if (tombol == Tombol::kKanan) sk_.Press(Key::kRight);
-                      else if (tombol == Tombol::kAksi) sk_.Press(Key::kAct);
-                      else if (tombol == Tombol::kAksi2) {
-                          if (sk_.solved) sk_.Press(Key::kAct);
-                          else sk_.Load(sk_.level);  // ulang level
-                      } else if (tombol == Tombol::kBicara) return false;
+                      else if (tombol == Tombol::kAksi || tombol == Tombol::kAksi2) {
+                          if (sk_.solved) sk_.Press(Key::kAct);  // level selesai: lanjut
+                          else sk_.Press(tombol == Tombol::kAksi ? Key::kLeft : Key::kRight);
+                      } else if (tombol == Tombol::kTurun) sk_.Press(Key::kAct);  // vol-: batalkan langkah
+                      else if (tombol == Tombol::kNaik) sk_.Load(sk_.level);      // vol+: ulang level
+                      else if (tombol == Tombol::kBicara) return false;
                       sok_level_ = sk_.level;
                       return true;
                   case Mode::kFlappy:
@@ -2750,11 +2882,41 @@ jobs:
                       return true;
                   case Mode::kRacing:
                       if (tombol == Tombol::kBicara) return false;
-                      if (tombol == Tombol::kKiri || tombol == Tombol::kNaik) rc_.Press(Key::kLeft);
-                      else if (tombol == Tombol::kKanan || tombol == Tombol::kTurun) rc_.Press(Key::kRight);
-                      else if (tombol == Tombol::kAtas || tombol == Tombol::kAksi) rc_.Press(Key::kAct);
-                      else if (tombol == Tombol::kBawah || tombol == Tombol::kAksi2) rc_.Press(Key::kDown);  // rem
+                      if (tombol == Tombol::kKiri || tombol == Tombol::kNaik || tombol == Tombol::kAksi) rc_.Press(Key::kLeft);
+                      else if (tombol == Tombol::kKanan || tombol == Tombol::kTurun || tombol == Tombol::kAksi2) rc_.Press(Key::kRight);
+                      else if (tombol == Tombol::kAtas) rc_.Press(Key::kAct);
+                      else if (tombol == Tombol::kBawah) rc_.Press(Key::kDown);  // rem
                       return true;
+                  case Mode::kTtt:
+                      if (tombol == Tombol::kBicara) return false;
+                      if (tombol == Tombol::kAtas || tombol == Tombol::kNaik) {
+                          ttt_.Move(-1);
+                      } else if (tombol == Tombol::kBawah || tombol == Tombol::kTurun) {
+                          ttt_.Move(1);
+                      } else if (tombol == Tombol::kAksi2) {
+                          ttt_.Move(3);
+                      } else if (tombol == Tombol::kAksi) {
+                          if (ttt_.status != 0) ttt_.Reset(rng_, 0);
+                          else ttt_.PlayerMove(ttt_.cursor, rng_);
+                      }
+                      return true;
+                  case Mode::kAngka:
+                      if (tombol == Tombol::kBicara) return false;
+                      if (tombol == Tombol::kAtas || tombol == Tombol::kNaik) {
+                          ang_.Step(1);
+                      } else if (tombol == Tombol::kBawah || tombol == Tombol::kTurun) {
+                          ang_.Step(-1);
+                      } else if (tombol == Tombol::kAksi2) {
+                          ang_.Step(10);
+                      } else if (tombol == Tombol::kAksi) {
+                          if (ang_.status == 1) ang_.Guess(ang_.pick);
+                          else ang_.Reset(rng_);
+                      }
+                      return true;
+                  case Mode::kQ20:
+                  case Mode::kTangga:
+                  case Mode::kSambung:
+                      return tombol != Tombol::kBicara;  // game kata dimainkan lewat suara
                   default:
                       return false;
               }
@@ -2765,7 +2927,7 @@ jobs:
               if (mode_ == Mode::kNone) {
                   return false;
               }
-              bool hangman_jalan = mode_ == Mode::kHangman && !hm_.Finished();
+              bool hangman_jalan = VoiceGameRunningLocked();
               HideLocked();
               if (hangman_jalan) {
                   end_chat_ = true;
@@ -2830,7 +2992,7 @@ jobs:
                       bool singkat = mode_ == Mode::kDice || mode_ == Mode::kCoin || mode_ == Mode::kHourglass;
                       bool tidak_aktif = !singkat && now - last_input_ms_ > 10 * 60 * 1000;
                       if (tidak_aktif) {
-                          bool hangman_jalan = mode_ == Mode::kHangman && !hm_.Finished();
+                          bool hangman_jalan = VoiceGameRunningLocked();
                           HideLocked();
                           if (hangman_jalan) {
                               end_chat_ = true;
@@ -3056,9 +3218,253 @@ jobs:
                   "Start the Nitro Racing car game on the device screen (dodge traffic, collect nitro cans). Use for 'main balap', 'cari racing nitro', 'balapan'.",
                   fun::kGRacing, "tombol kiri dan kanan = pindah lajur, aksi 1 = nitro, aksi 2 = rem, tombol tidur = keluar");
 
+              // ------------------------------------------------------------ game berdua
+              mcp.AddTool("self.ttt.start",
+                  "Start a game of Tic-Tac-Toe (tic tac toe, XO, 'main silang bulat') against Tiara on the device screen. "
+                  "The firmware plays Tiara's moves itself, so never invent moves. The person is X and can also play with the buttons. "
+                  "Cells are numbered 1 to 9, row by row from the top-left. 'first' may be player, tiara or empty (alternate). "
+                  "Tell the person to say a cell number (1 to 9) or use the buttons, in one short sentence.",
+                  PropertyList({
+                      Property("first", kPropertyTypeString, std::string("")),
+                  }),
+                  [this](const PropertyList& p) -> ReturnValue {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      std::string f = p["first"].value<std::string>();
+                      int first = f.find("tiara") != std::string::npos ? 2 : (f.find("player") != std::string::npos ? 1 : 0);
+                      ttt_.Reset(rng_, first);
+                      ShowLocked(Mode::kTtt);
+                      from_room_ = false;
+                      return TttJson(ttt_, nullptr, ttt_.last_t >= 0 ? ttt_.last_t + 1 : 0);
+                  });
+
+              mcp.AddTool("self.ttt.move",
+                  "Play the person's move (X) in the running Tic-Tac-Toe game. 'cell' is 1 to 9 (row by row from the top-left, 5 is the center). "
+                  "Tiara's reply move is made by the firmware and returned as tiara_played_cell. Say the person's cell and Tiara's cell in one short sentence, "
+                  "and when the status is won, lost or draw, announce it and offer a rematch (self.ttt.start). "
+                  "If the result says the cell is taken, ask for another cell. If the game is closed, just say so.",
+                  PropertyList({
+                      Property("cell", kPropertyTypeInteger, 1, 9),
+                  }),
+                  [this](const PropertyList& p) -> ReturnValue {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      if (mode_ != Mode::kTtt) {
+                          return Fail("The Tic-Tac-Toe game is closed. Do NOT ask for moves; say briefly that the game is closed.");
+                      }
+                      int cell = p["cell"].value<int>();
+                      int before = ttt_.last_t;
+                      int r = ttt_.PlayerMove(cell - 1, rng_);
+                      TouchLocked();
+                      dirty_ = true;
+                      if (r == 1) return TttJson(ttt_, "cell_already_taken", 0);
+                      if (r == 2) return TttJson(ttt_, "game_finished_start_a_new_one", 0);
+                      if (r == 3) return TttJson(ttt_, "invalid_cell", 0);
+                      int tc = (ttt_.last_t >= 0 && ttt_.last_t != before) ? ttt_.last_t + 1 : 0;
+                      return TttJson(ttt_, "ok", tc);
+                  });
+
+              mcp.AddTool("self.angka.start",
+                  "Start the number guessing game 'Tebak Angka' on the device screen: the firmware secretly picks a number from 1 to 100 and the person has 7 tries. "
+                  "The person guesses by voice or with the buttons. Tell them the range and the number of tries in one short sentence. "
+                  "NEVER invent hints yourself; use only the results of self.angka.guess.",
+                  PropertyList(),
+                  [this](const PropertyList&) -> ReturnValue {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      ang_.Reset(rng_);
+                      ShowLocked(Mode::kAngka);
+                      from_room_ = false;
+                      return AngkaJson(ang_, nullptr);
+                  });
+
+              mcp.AddTool("self.angka.guess",
+                  "Submit the person's guess (1 to 100) in the running Tebak Angka game. The result says whether the secret number is bigger or smaller "
+                  "(secret_is_bigger means the secret is HIGHER than the guess). Report it in one short sentence with the tries left; "
+                  "when the status is lost, say the secret number. If the game is closed, just say so.",
+                  PropertyList({
+                      Property("number", kPropertyTypeInteger, 1, 100),
+                  }),
+                  [this](const PropertyList& p) -> ReturnValue {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      if (mode_ != Mode::kAngka) {
+                          return Fail("The number guessing game is closed. Do NOT ask for guesses; say briefly that the game is closed.");
+                      }
+                      auto r = ang_.Guess(p["number"].value<int>());
+                      TouchLocked();
+                      dirty_ = true;
+                      const char* res = r == fun::Angka::kBigger ? "secret_is_bigger"
+                                      : r == fun::Angka::kSmaller ? "secret_is_smaller"
+                                      : r == fun::Angka::kHit ? "correct"
+                                      : r == fun::Angka::kRepeat ? "already_guessed"
+                                      : r == fun::Angka::kNotPlaying ? "game_not_running_start_a_new_one" : "invalid_number";
+                      return AngkaJson(ang_, res);
+                  });
+
+              mcp.AddTool("self.q20.start",
+                  "Start '20 Pertanyaan' (20 questions) on the device screen. YOU (Tiara) secretly think of one thing in the given category "
+                  "(for example animal, fruit, object, city, food, famous Indonesian figure) and the person asks yes/no questions to find it out. "
+                  "Choose the secret yourself, keep it in mind, NEVER reveal it before the game ends. Tell the person only the category and that they have 20 questions.",
+                  PropertyList({
+                      Property("category", kPropertyTypeString, std::string("benda")),
+                  }),
+                  [this](const PropertyList& p) -> ReturnValue {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      q20_.Start(p["category"].value<std::string>().c_str());
+                      ShowLocked(Mode::kQ20);
+                      from_room_ = false;
+                      return Q20Json(q20_, nullptr);
+                  });
+
+              mcp.AddTool("self.q20.answer",
+                  "Record your answer to ONE yes/no question of the person in the running '20 Pertanyaan' game: answer is yes, no or maybe. "
+                  "Call it every time you answer a question (even a wrong or repeated one counts as a question). Then say the answer in a few words. "
+                  "When the questions_left reaches 0 the status becomes tiara_won: reveal the secret and congratulate yourself kindly.",
+                  PropertyList({
+                      Property("answer", kPropertyTypeString),
+                  }),
+                  [this](const PropertyList& p) -> ReturnValue {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      if (mode_ != Mode::kQ20 || q20_.status != 1) {
+                          return Fail("The 20 questions game is not running (the player may have closed it). Do NOT ask or answer any more; say briefly that the game is closed.");
+                      }
+                      std::string a = p["answer"].value<std::string>();
+                      int v = (a.find("no") == 0 || a.find("tidak") == 0 || a.find("bukan") == 0) ? 2
+                            : ((a.find("yes") == 0 || a.find("ya") == 0) ? 1 : 3);
+                      q20_.Answer(v);
+                      TouchLocked();
+                      dirty_ = true;
+                      return Q20Json(q20_, "recorded");
+                  });
+
+              mcp.AddTool("self.q20.finish",
+                  "End the '20 Pertanyaan' game when the person guesses the secret correctly (winner=player) or gives up (winner=tiara). Then reveal the secret.",
+                  PropertyList({
+                      Property("winner", kPropertyTypeString),
+                  }),
+                  [this](const PropertyList& p) -> ReturnValue {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      if (mode_ != Mode::kQ20) {
+                          return Fail("The 20 questions game is closed.");
+                      }
+                      q20_.Finish(WhoFrom(p["winner"].value<std::string>()) == 1);
+                      TouchLocked();
+                      dirty_ = true;
+                      return Q20Json(q20_, "finished");
+                  });
+
+              mcp.AddTool("self.ladder.start",
+                  "Start 'Tangga Kata' (word ladder) on the device screen. Choose a start word and a target word of the SAME length (3 to 6 letters), "
+                  "both real Indonesian words, that can be linked by changing ONE letter at a time through real words (for example kata to kaki: kata, kati, kaki; "
+                  "or sapi to sari to pari). Letters only, no spaces. Players take turns (person first), each turn changes exactly one letter into a real Indonesian "
+                  "word that has not been used. Tell the person the start and target word and ask for the first word.",
+                  PropertyList({
+                      Property("start_word", kPropertyTypeString),
+                      Property("target_word", kPropertyTypeString),
+                  }),
+                  [this](const PropertyList& p) -> ReturnValue {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      if (!lad_.Start(p["start_word"].value<std::string>().c_str(), p["target_word"].value<std::string>().c_str())) {
+                          return Fail("Invalid words: they must be different, letters only, same length of 3 to 6 letters. Pick other words.");
+                      }
+                      ShowLocked(Mode::kTangga);
+                      from_room_ = false;
+                      return LadderJson(lad_, nullptr);
+                  });
+
+              mcp.AddTool("self.ladder.play",
+                  "Play one word in the running Tangga Kata game. BEFORE calling for the person's word, make sure it is a real Indonesian word "
+                  "(the speech recognizer may mishear: if unsure, ask them to repeat or spell it, and read back what you heard). "
+                  "For YOUR turn choose a real Indonesian word that differs from the current word by exactly one letter, ideally closer to the target, and call with by=tiara. "
+                  "The firmware checks the one-letter rule and repeats. Results: ok, not_one_letter_change, already_used, invalid_word, won. "
+                  "Say the word, then on ok say whose turn is next; on won celebrate.",
+                  PropertyList({
+                      Property("word", kPropertyTypeString),
+                      Property("by", kPropertyTypeString, std::string("player")),
+                  }),
+                  [this](const PropertyList& p) -> ReturnValue {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      if (mode_ != Mode::kTangga || lad_.status == 0) {
+                          return Fail("The word ladder game is not running (the player may have closed it). Do NOT ask for words; say briefly that the game is closed.");
+                      }
+                      auto r = lad_.Play(p["word"].value<std::string>().c_str(), WhoFrom(p["by"].value<std::string>()));
+                      TouchLocked();
+                      dirty_ = true;
+                      const char* res = r == fun::Ladder::kOk ? "ok"
+                                      : r == fun::Ladder::kWon ? "won"
+                                      : r == fun::Ladder::kNotOneLetter ? "not_one_letter_change"
+                                      : r == fun::Ladder::kRepeat ? "already_used"
+                                      : r == fun::Ladder::kFull ? "ladder_full" : "invalid_word";
+                      return LadderJson(lad_, res);
+                  });
+
+              mcp.AddTool("self.ladder.undo",
+                  "Remove the last word of the ladder (use when the speech recognizer misheard the person's word and they ask to cancel or redo).",
+                  PropertyList(),
+                  [this](const PropertyList&) -> ReturnValue {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      if (mode_ != Mode::kTangga) {
+                          return Fail("The word ladder game is closed.");
+                      }
+                      bool ok = lad_.Undo();
+                      TouchLocked();
+                      dirty_ = true;
+                      return LadderJson(lad_, ok ? "undone" : "nothing_to_undo");
+                  });
+
+              mcp.AddTool("self.chain.start",
+                  "Start 'Sambung Kata' on the device screen. Players take turns saying a real Indonesian word (at least 3 letters, letters only) that starts with the "
+                  "LAST letter of the previous word; a word cannot be used twice. The person goes first with any word. "
+                  "Ask the person for the first word in one short sentence.",
+                  PropertyList(),
+                  [this](const PropertyList&) -> ReturnValue {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      chn_.Start();
+                      ShowLocked(Mode::kSambung);
+                      from_room_ = false;
+                      return ChainJson(chn_, nullptr);
+                  });
+
+              mcp.AddTool("self.chain.play",
+                  "Play one word in the running Sambung Kata game. BEFORE calling for the person's word, make sure it is a real Indonesian word "
+                  "(speech recognition may mishear: read back what you heard when unsure). On YOUR turn choose a real Indonesian word starting with the required letter and call with by=tiara. "
+                  "Results: ok, wrong_start_letter, already_used, invalid_word. If the person cannot find a word or gives up, call self.chain.end with loser=player; "
+                  "if you cannot find a word, call it with loser=tiara. Keep replies very short.",
+                  PropertyList({
+                      Property("word", kPropertyTypeString),
+                      Property("by", kPropertyTypeString, std::string("player")),
+                  }),
+                  [this](const PropertyList& p) -> ReturnValue {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      if (mode_ != Mode::kSambung || chn_.status == 0) {
+                          return Fail("The word chain game is not running (the player may have closed it). Do NOT ask for words; say briefly that the game is closed.");
+                      }
+                      auto r = chn_.Play(p["word"].value<std::string>().c_str(), WhoFrom(p["by"].value<std::string>()));
+                      TouchLocked();
+                      dirty_ = true;
+                      const char* res = r == fun::Chain::kOk ? "ok"
+                                      : r == fun::Chain::kWrongStart ? "wrong_start_letter"
+                                      : r == fun::Chain::kRepeat ? "already_used"
+                                      : r == fun::Chain::kNotPlaying ? "game_ended" : "invalid_word";
+                      return ChainJson(chn_, res);
+                  });
+
+              mcp.AddTool("self.chain.end",
+                  "End the Sambung Kata game. loser is player (person gave up or has no word) or tiara (you have no word). Announce the winner and the word counts.",
+                  PropertyList({
+                      Property("loser", kPropertyTypeString),
+                  }),
+                  [this](const PropertyList& p) -> ReturnValue {
+                      std::lock_guard<std::mutex> lock(mutex_);
+                      if (mode_ != Mode::kSambung) {
+                          return Fail("The word chain game is closed.");
+                      }
+                      chn_.End(WhoFrom(p["loser"].value<std::string>()) == 2 ? 2 : 1);
+                      TouchLocked();
+                      dirty_ = true;
+                      return ChainJson(chn_, "ended");
+                  });
+
               mcp.AddTool("self.game.room",
                   "Open the Game Room: a menu on the device screen listing all games (hangman, snake, sokoban, flappy birb, "
-                  "stack tower, dino run, nitro racing, dice, coin and hourglass). The person picks one with the direction buttons "
+                  "stack tower, dino run, nitro racing, dice, coin, hourglass, tic-tac-toe, tebak angka, tangga kata, sambung kata and 20 pertanyaan). The person picks one with the direction buttons "
                   "and the action button. Use for 'game room', 'ruang game', 'ada game apa saja', 'daftar game'. "
                   "Also tell the person the list of games in one short sentence.",
                   PropertyList(),
@@ -4124,7 +4530,7 @@ jobs:
               snprintf(c, sizeof(c), "KOTAK %d:%d", sk.BoxesDone(), sk.BoxesTotal());
               cv.Rect(0, H - 12, W, 12, Rgb(0x0B, 0x10, 0x26));
               DrawText(cv, c, 4, H - 9, 1, white);
-              DrawText(cv, sk.solved ? "AKSI: LANJUT" : "AKSI: URUNG", W - 4 - TextWidth(sk.solved ? "AKSI: LANJUT" : "AKSI: URUNG", 1), H - 9, 1, cyan);
+              DrawText(cv, sk.solved ? "AKSI: LANJUT" : "VOL-:UNDO", W - 4 - TextWidth(sk.solved ? "AKSI: LANJUT" : "VOL-:UNDO", 1), H - 9, 1, cyan);
               if (sk.solved) {
                   Banner(cv, W, 56, 40, amber);
                   DrawCentered(cv, "SELESAI!", W / 2, 64, 2, amber, Rgb(0x6B, 0x3D, 0x00), true);
@@ -5051,11 +5457,13 @@ jobs:
               cv.Rect(W - 10, 22 + 62 * 70 / 100, 6, 1, Rgb(0xF2, 0xF6, 0xFF));
               DrawText(cv, "N", W - 9, 86, 1, Rgb(0x4A, 0xB0, 0xFF));
               if (!r.started) {
-                  Banner(cv, W, 54, 54, Rgb(0xFF, 0xB0, 0x00));
-                  DrawCentered(cv, "NITRO RACING", W / 2, 61, 1, Rgb(0xFF, 0xD2, 0x3A));
-                  if (phase) DrawCentered(cv, "TEKAN AKSI", W / 2, 74, 1, Rgb(0xF2, 0xF6, 0xFF));
-                  DrawCentered(cv, "AKSI1: NITRO", W / 2, 87, 1, Rgb(0x90, 0xA0, 0xD0));
-                  DrawCentered(cv, "AKSI2: REM", W / 2, 97, 1, Rgb(0x90, 0xA0, 0xD0));
+                  Banner(cv, W, 50, 66, Rgb(0xFF, 0xB0, 0x00));
+                  DrawCentered(cv, "NITRO RACING", W / 2, 57, 1, Rgb(0xFF, 0xD2, 0x3A));
+                  if (phase) DrawCentered(cv, "TEKAN AKSI", W / 2, 68, 1, Rgb(0xF2, 0xF6, 0xFF));
+                  DrawCentered(cv, "AKSI1 KIRI", W / 2, 79, 1, Rgb(0x90, 0xA0, 0xD0));
+                  DrawCentered(cv, "AKSI2 KANAN", W / 2, 88, 1, Rgb(0x90, 0xA0, 0xD0));
+                  DrawCentered(cv, "ATAS NITRO", W / 2, 97, 1, Rgb(0x90, 0xA0, 0xD0));
+                  DrawCentered(cv, "BAWAH REM", W / 2, 106, 1, Rgb(0x90, 0xA0, 0xD0));
               }
               if (r.dead) {
                   Banner(cv, W, 54, 52, Rgb(0xFF, 0x4A, 0x5A));
@@ -5072,8 +5480,10 @@ jobs:
 
           // ================================================================ GAME ROOM
 
-          enum GameId { kGHangman = 0, kGSnake, kGSokoban, kGFlappy, kGStack, kGDino, kGRacing, kGDice, kGCoin, kGPasir, kGameCount };
-          static const char* const kGameNames[kGameCount] = {"HANGMAN", "SNAKE", "SOKOBAN", "FLAPPY BIRB", "STACK TOWER", "DINO RUN", "NITRO RACING", "DADU", "KOIN", "JAM PASIR"};
+          enum GameId { kGHangman = 0, kGSnake, kGSokoban, kGFlappy, kGStack, kGDino, kGRacing, kGDice, kGCoin, kGPasir,
+                        kGTtt, kGAngka, kGTangga, kGSambung, kGQ20, kGameCount };
+          static const char* const kGameNames[kGameCount] = {"HANGMAN", "SNAKE", "SOKOBAN", "FLAPPY BIRB", "STACK TOWER", "DINO RUN", "NITRO RACING", "DADU", "KOIN", "JAM PASIR",
+                                                            "TIC TAC TOE", "TEBAK ANGKA", "TANGGA KATA", "SAMBUNG KATA", "20 PERTANYAAN"};
 
           inline void DrawIcon(Canvas& cv, int id, int cx, int cy) {
               const uint16_t white = Rgb(0xF2, 0xF6, 0xFF), line = Rgb(0x10, 0x14, 0x30);
@@ -5160,6 +5570,43 @@ jobs:
                       cv.Rect(cx - 1, cy - 3, 2, 6, Rgb(0xE0, 0xA0, 0x20));
                       break;
                   }
+                  case kGTtt: {
+                      const uint16_t gl = Rgb(0x6A, 0x7A, 0xD0);
+                      cv.Rect(cx - 3, cy - 9, 2, 18, gl);
+                      cv.Rect(cx + 2, cy - 9, 2, 18, gl);
+                      cv.Rect(cx - 9, cy - 3, 18, 2, gl);
+                      cv.Rect(cx - 9, cy + 2, 18, 2, gl);
+                      Line(cv, cx - 9, cy - 9, cx - 5, cy - 5, 2, Rgb(0x5A, 0xE0, 0xFF));
+                      Line(cv, cx - 5, cy - 9, cx - 9, cy - 5, 2, Rgb(0x5A, 0xE0, 0xFF));
+                      Circle(cv, cx + 7, cy + 7, 2, Rgb(0xFF, 0x6E, 0xC7), false);
+                      Circle(cv, cx, cy, 2, Rgb(0xFF, 0x6E, 0xC7), false);
+                      break;
+                  }
+                  case kGAngka: {
+                      cv.Rect(cx - 9, cy - 9, 18, 18, Rgb(0x32, 0x2A, 0x7A));
+                      cv.Rect(cx - 9, cy - 9, 18, 2, Rgb(0xFF, 0xD2, 0x3A));
+                      DrawCentered(cv, "7", cx, cy - 5, 2, Rgb(0xFF, 0xD2, 0x3A));
+                      break;
+                  }
+                  case kGTangga: {
+                      const uint16_t rail = Rgb(0xC8, 0x8A, 0x4A);
+                      cv.Rect(cx - 6, cy - 10, 2, 20, rail);
+                      cv.Rect(cx + 4, cy - 10, 2, 20, rail);
+                      for (int i = 0; i < 4; i++) cv.Rect(cx - 6, cy - 7 + i * 5, 12, 2, Rgb(0xFF, 0xD2, 0x3A));
+                      break;
+                  }
+                  case kGSambung: {
+                      const uint16_t lk = Rgb(0x5A, 0xE0, 0xFF);
+                      Circle(cv, cx - 5, cy - 3, 5, lk, false);
+                      Circle(cv, cx + 2, cy + 2, 5, Rgb(0xFF, 0x6E, 0xC7), false);
+                      Circle(cv, cx + 7, cy + 8, 3, lk, false);
+                      break;
+                  }
+                  case kGQ20: {
+                      DrawCentered(cv, "20", cx, cy - 7, 2, Rgb(0x5A, 0xE0, 0xFF));
+                      for (int i = 0; i < 5; i++) cv.Rect(cx - 10 + i * 4, cy + 8, 3, 2, i < 3 ? Rgb(0x3C, 0xD2, 0x50) : Rgb(0x4A, 0x5A, 0xB0));
+                      break;
+                  }
                   default: {  // jam pasir
                       const uint16_t fr = Rgb(0xC8, 0x8A, 0x4A), sand = Rgb(0xFF, 0xD2, 0x70);
                       cv.Rect(cx - 8, cy - 10, 16, 2, fr);
@@ -5182,9 +5629,9 @@ jobs:
               VGrad(buf, w, h, 0, h, 0x1A, 0x10, 0x44, 0x08, 0x08, 0x20);
               Canvas cv(buf, w, h, (w - W) / 2, (h - H) / 2);
               DrawCentered(cv, "GAME ROOM", W / 2, 4, 2, Rgb(0xFF, 0x7A, 0xB0), Rgb(0x50, 0x10, 0x30), true);
-              const int TW = 38, TH = 28, GX = 3, GYY = 3, X0 = 4, Y0 = 22;
+              const int TW = 28, TH = 28, GX = 3, GYY = 3, X0 = 3, Y0 = 22;
               for (int i = 0; i < kGameCount; i++) {
-                  int col = i % 3, row = i / 3;
+                  int col = i % 4, row = i / 4;
                   int x = X0 + col * (TW + GX), y = Y0 + row * (TH + GYY);
                   bool on = (i == sel);
                   cv.Rect(x, y, TW, TH, on ? Rgb(0x32, 0x2A, 0x7A) : Rgb(0x14, 0x18, 0x3A));
@@ -5416,6 +5863,594 @@ jobs:
                   });
           }
           CPP14
+          cat > main/boards/bread-compact-wifi-lcd/duet.h <<'CPP15'
+          #pragma once
+
+          // Game berdua dengan Tiara: Tic-Tac-Toe, Tebak Angka, 20 Pertanyaan, Tangga Kata, Sambung Kata.
+          // Murni C++ (tanpa ESP-IDF / LVGL) agar bisa diuji di komputer biasa.
+          // Tic-Tac-Toe dan Tebak Angka dijalankan penuh oleh firmware (Tiara tidak bisa curang).
+          // Tiga game kata berjalan lewat suara: asisten menilai kata, firmware menjaga aturan dan papan.
+
+          #include "permainan.h"
+
+          namespace fun {
+
+          // ---------------------------------------------------------------- Tic-Tac-Toe
+
+          struct Ttt {
+              uint8_t b[9] = {};  // 0 kosong, 1 kamu (X), 2 Tiara (O)
+              int cursor = 4;
+              int status = 0;  // 0 main, 1 kamu menang, 2 Tiara menang, 3 seri
+              int line = -1;
+              int last_t = -1;
+              int wins = 0, losses = 0, draws = 0, games = 0;
+              bool started = false;
+
+              static constexpr int kLines[8][3] = {{0, 1, 2}, {3, 4, 5}, {6, 7, 8}, {0, 3, 6}, {1, 4, 7}, {2, 5, 8}, {0, 4, 8}, {2, 4, 6}};
+
+              static int Check(const uint8_t* bd, int* ln) {
+                  for (int i = 0; i < 8; i++) {
+                      int a = kLines[i][0], c = kLines[i][1], d = kLines[i][2];
+                      if (bd[a] != 0 && bd[a] == bd[c] && bd[c] == bd[d]) {
+                          if (ln != nullptr) *ln = i;
+                          return bd[a];
+                      }
+                  }
+                  for (int i = 0; i < 9; i++) {
+                      if (bd[i] == 0) return 0;
+                  }
+                  return 3;
+              }
+
+              // Nilai dari sisi Tiara: menang lebih cepat lebih baik.
+              static int Minimax(uint8_t* bd, bool tiara_turn, int depth) {
+                  int r = Check(bd, nullptr);
+                  if (r == 2) return 10 - depth;
+                  if (r == 1) return depth - 10;
+                  if (r == 3) return 0;
+                  int best = tiara_turn ? -100 : 100;
+                  for (int i = 0; i < 9; i++) {
+                      if (bd[i] != 0) continue;
+                      bd[i] = tiara_turn ? 2 : 1;
+                      int s = Minimax(bd, !tiara_turn, depth + 1);
+                      bd[i] = 0;
+                      if (tiara_turn ? s > best : s < best) best = s;
+                  }
+                  return best;
+              }
+
+              void Evaluate() {
+                  int ln = -1;
+                  int r = Check(b, &ln);
+                  if (r == 0) return;
+                  status = r;
+                  line = r == 3 ? -1 : ln;
+                  if (r == 1) wins++;
+                  else if (r == 2) losses++;
+                  else draws++;
+              }
+
+              void TiaraMove(Rng& rng) {
+                  if (status != 0) return;
+                  int emp[9], ne = 0;
+                  for (int i = 0; i < 9; i++) {
+                      if (b[i] == 0) emp[ne++] = i;
+                  }
+                  if (ne == 0) return;
+                  int pick;
+                  if (rng.Range(100) < 22) {  // sesekali salah langkah supaya bisa dikalahkan
+                      pick = emp[rng.Range(ne)];
+                  } else {
+                      int best = -100, cand[9], nc = 0;
+                      for (int k = 0; k < ne; k++) {
+                          b[emp[k]] = 2;
+                          int s = Minimax(b, false, 1);
+                          b[emp[k]] = 0;
+                          if (s > best) {
+                              best = s;
+                              nc = 0;
+                          }
+                          if (s == best) cand[nc++] = emp[k];
+                      }
+                      pick = cand[rng.Range(nc)];
+                  }
+                  b[pick] = 2;
+                  last_t = pick;
+                  Evaluate();
+              }
+
+              // first: 0 = bergantian, 1 = kamu mulai, 2 = Tiara mulai
+              void Reset(Rng& rng, int first = 0) {
+                  memset(b, 0, sizeof(b));
+                  cursor = 4;
+                  status = 0;
+                  line = -1;
+                  last_t = -1;
+                  started = true;
+                  bool tiara_first = first == 2 || (first == 0 && (games % 2) == 1);
+                  games++;
+                  if (tiara_first) TiaraMove(rng);
+              }
+
+              // 0 berhasil, 1 kotak terisi, 2 game tidak berjalan, 3 kotak tidak valid
+              int PlayerMove(int cell, Rng& rng) {
+                  if (!started || status != 0) return 2;
+                  if (cell < 0 || cell > 8) return 3;
+                  if (b[cell] != 0) return 1;
+                  b[cell] = 1;
+                  cursor = cell;
+                  Evaluate();
+                  if (status == 0) TiaraMove(rng);
+                  return 0;
+              }
+
+              void Move(int d) { cursor = ((cursor + d) % 9 + 9) % 9; }
+
+              void BoardString(char* out) const {  // 9 huruf: X, O, atau titik
+                  for (int i = 0; i < 9; i++) out[i] = b[i] == 1 ? 'X' : (b[i] == 2 ? 'O' : '.');
+                  out[9] = 0;
+              }
+          };
+
+          inline void RenderTtt(uint16_t* buf, int w, int h, const Ttt& t, int phase) {
+              const int W = 128, H = 160;
+              VGrad(buf, w, h, 0, h, 0x12, 0x14, 0x3A, 0x08, 0x0A, 0x20);
+              Canvas cv(buf, w, h, (w - W) / 2, (h - H) / 2);
+              const uint16_t cyan = Rgb(0x5A, 0xE0, 0xFF), pink = Rgb(0xFF, 0x6E, 0xC7), gold = Rgb(0xFF, 0xD2, 0x3A);
+              const uint16_t white = Rgb(0xF2, 0xF6, 0xFF), bg = Rgb(0x10, 0x14, 0x30);
+              Hud(cv, W, "KAMU X", "TIARA O", cyan, pink);
+              char s[48];
+              snprintf(s, sizeof(s), "KAMU %d SERI %d TIARA %d", t.wins, t.draws, t.losses);
+              DrawCentered(cv, s, W / 2, 20, 1, Rgb(0x90, 0xA0, 0xD0));
+
+              const int C = 32, X0 = 16, Y0 = 34;
+              for (int i = 1; i < 3; i++) {
+                  cv.Rect(X0 + i * C - 1, Y0 + 2, 2, 3 * C - 4, Rgb(0x4A, 0x5A, 0xB0));
+                  cv.Rect(X0 + 2, Y0 + i * C - 1, 3 * C - 4, 2, Rgb(0x4A, 0x5A, 0xB0));
+              }
+              for (int i = 0; i < 9; i++) {
+                  int cx = X0 + (i % 3) * C + C / 2, cy = Y0 + (i / 3) * C + C / 2;
+                  if (t.b[i] == 1) {
+                      Line(cv, cx - 9, cy - 9, cx + 8, cy + 8, 3, cyan);
+                      Line(cv, cx + 8, cy - 9, cx - 9, cy + 8, 3, cyan);
+                  } else if (t.b[i] == 2) {
+                      Circle(cv, cx, cy, 11, pink, true);
+                      Circle(cv, cx, cy, 7, bg, true);
+                  }
+                  if (i == t.last_t && t.b[i] == 2) cv.Rect(cx - 1, Y0 + (i / 3) * C + 3, 3, 3, gold);
+              }
+              if (t.status == 0) {
+                  int x = X0 + (t.cursor % 3) * C, y = Y0 + (t.cursor / 3) * C;
+                  uint16_t c = phase ? gold : Rgb(0xFF, 0x8A, 0x20);
+                  cv.Rect(x + 1, y + 1, C - 2, 2, c);
+                  cv.Rect(x + 1, y + C - 3, C - 2, 2, c);
+                  cv.Rect(x + 1, y + 1, 2, C - 2, c);
+                  cv.Rect(x + C - 3, y + 1, 2, C - 2, c);
+              } else if (t.line >= 0) {
+                  int a = Ttt::kLines[t.line][0], d = Ttt::kLines[t.line][2];
+                  Line(cv, X0 + (a % 3) * C + C / 2, Y0 + (a / 3) * C + C / 2, X0 + (d % 3) * C + C / 2, Y0 + (d / 3) * C + C / 2, 3, white);
+              }
+              const char* msg = t.status == 0 ? "GILIRANMU" : (t.status == 1 ? "KAMU MENANG" : (t.status == 2 ? "TIARA MENANG" : "SERI"));
+              uint16_t mc = t.status == 1 ? gold : (t.status == 2 ? pink : (t.status == 3 ? white : cyan));
+              DrawCentered(cv, msg, W / 2, 134, 1, mc);
+              DrawCentered(cv, t.status == 0 ? "A1 PILIH A2 BARIS" : (phase ? "AKSI1 MAIN LAGI" : ""), W / 2, 147, 1, Rgb(0x90, 0xA0, 0xD0));
+          }
+
+          // ---------------------------------------------------------------- Tebak Angka
+
+          struct Angka {
+              static const int kMax = 7;
+              int secret = 50, pick = 50, lo = 1, hi = 100, tries = 0;
+              int status = 0;  // 0 belum mulai, 1 main, 2 menang, 3 kalah
+              int g[kMax] = {}, r[kMax] = {};  // r: 1 rahasia lebih besar, 2 lebih kecil, 3 tepat
+              int best = 0;                    // percobaan tersedikit untuk menang (0 = belum ada)
+
+              enum Result { kInvalid = 0, kBigger = 1, kSmaller = 2, kHit = 3, kRepeat = 4, kNotPlaying = 5 };
+
+              void Reset(Rng& rng) {
+                  secret = 1 + rng.Range(100);
+                  pick = 50;
+                  lo = 1;
+                  hi = 100;
+                  tries = 0;
+                  status = 1;
+                  memset(g, 0, sizeof(g));
+                  memset(r, 0, sizeof(r));
+              }
+
+              Result Guess(int n) {
+                  if (status != 1) return kNotPlaying;
+                  if (n < 1 || n > 100) return kInvalid;
+                  for (int i = 0; i < tries; i++) {
+                      if (g[i] == n) return kRepeat;
+                  }
+                  g[tries] = n;
+                  Result res;
+                  if (n == secret) {
+                      res = kHit;
+                      status = 2;
+                      if (best == 0 || tries + 1 < best) best = tries + 1;
+                  } else if (n < secret) {
+                      res = kBigger;
+                      if (n + 1 > lo) lo = n + 1;
+                  } else {
+                      res = kSmaller;
+                      if (n - 1 < hi) hi = n - 1;
+                  }
+                  r[tries] = (int)res;
+                  tries++;
+                  if (status == 1 && tries >= kMax) status = 3;
+                  return res;
+              }
+
+              void Step(int d) {
+                  pick += d;
+                  if (pick > 100) pick -= 100;
+                  if (pick < 1) pick += 100;
+              }
+          };
+
+          inline void RenderAngka(uint16_t* buf, int w, int h, const Angka& a, int phase) {
+              const int W = 128, H = 160;
+              VGrad(buf, w, h, 0, h, 0x14, 0x10, 0x3E, 0x08, 0x08, 0x22);
+              Canvas cv(buf, w, h, (w - W) / 2, (h - H) / 2);
+              const uint16_t cyan = Rgb(0x5A, 0xE0, 0xFF), gold = Rgb(0xFF, 0xD2, 0x3A), pink = Rgb(0xFF, 0x6E, 0xC7);
+              const uint16_t white = Rgb(0xF2, 0xF6, 0xFF), dim = Rgb(0x90, 0xA0, 0xD0), green = Rgb(0x3C, 0xD2, 0x50);
+              char s[48];
+              snprintf(s, sizeof(s), "SISA %d", Angka::kMax - a.tries);
+              Hud(cv, W, "TEBAK ANGKA", s, gold, cyan);
+              if (a.status == 0) {
+                  Banner(cv, W, 54, 50, gold);
+                  DrawCentered(cv, "TEBAK ANGKA", W / 2, 62, 1, gold);
+                  DrawCentered(cv, "ANGKA 1 SAMPAI 100", W / 2, 76, 1, white);
+                  DrawCentered(cv, "AKSI1 MULAI", W / 2, 88, 1, phase ? cyan : dim);
+                  return;
+              }
+              snprintf(s, sizeof(s), "RAHASIA %d SAMPAI %d", a.lo, a.hi);
+              DrawCentered(cv, s, W / 2, 20, 1, dim);
+              // pemilih angka
+              cv.Rect(24, 32, 80, 34, Rgb(0x0B, 0x10, 0x26));
+              cv.Rect(24, 32, 80, 2, a.status == 1 ? (phase ? gold : Rgb(0xFF, 0x8A, 0x20)) : dim);
+              cv.Rect(24, 64, 80, 2, a.status == 1 ? (phase ? gold : Rgb(0xFF, 0x8A, 0x20)) : dim);
+              snprintf(s, sizeof(s), "%d", a.status == 1 ? a.pick : a.secret);
+              DrawCentered(cv, s, W / 2, 41, 3, a.status == 2 ? green : (a.status == 3 ? pink : white));
+              // riwayat
+              for (int i = 0; i < a.tries; i++) {
+                  int y = 72 + i * 10;
+                  snprintf(s, sizeof(s), "%d", a.g[i]);
+                  DrawText(cv, s, 20, y, 1, white);
+                  const char* t = a.r[i] == 1 ? "LEBIH BESAR" : (a.r[i] == 2 ? "LEBIH KECIL" : "TEPAT");
+                  uint16_t c = a.r[i] == 1 ? cyan : (a.r[i] == 2 ? pink : green);
+                  DrawText(cv, t, 54, y, 1, c);
+              }
+              if (a.status == 2 || a.status == 3) {
+                  DrawCentered(cv, a.status == 2 ? "BENAR AKSI1 ULANG" : "KALAH AKSI1 ULANG", W / 2, 148, 1, a.status == 2 ? green : pink);
+              } else {
+                  DrawCentered(cv, "A1 TEBAK A2 PLUS 10", W / 2, 148, 1, dim);
+              }
+              (void)H;
+          }
+
+          // ---------------------------------------------------------------- 20 Pertanyaan
+
+          struct Q20 {
+              static const int kMax = 20;
+              int status = 0;  // 0 belum mulai, 1 main, 2 kamu menang, 3 Tiara menang
+              int n = 0;
+              uint8_t ans[kMax] = {};  // 1 ya, 2 tidak, 3 mungkin
+              char cat[20] = "";
+
+              void Start(const char* category) {
+                  status = 1;
+                  n = 0;
+                  memset(ans, 0, sizeof(ans));
+                  char clean[20];
+                  saver::Sanitize(category == nullptr ? "" : category, clean, sizeof(clean));
+                  strncpy(cat, clean, sizeof(cat) - 1);
+                  cat[sizeof(cat) - 1] = 0;
+                  if (cat[0] == 0) strcpy(cat, "BEBAS");
+              }
+
+              // 0 berhasil, 1 tidak berjalan; sampai 20 pertanyaan habis -> Tiara menang
+              int Answer(int a) {
+                  if (status != 1) return 1;
+                  ans[n++] = (uint8_t)a;
+                  if (n >= kMax) status = 3;
+                  return 0;
+              }
+
+              void Finish(bool player_won) { status = player_won ? 2 : 3; }
+          };
+
+          inline void RenderQ20(uint16_t* buf, int w, int h, const Q20& q, int phase) {
+              const int W = 128, H = 160;
+              VGrad(buf, w, h, 0, h, 0x16, 0x10, 0x40, 0x08, 0x08, 0x22);
+              Canvas cv(buf, w, h, (w - W) / 2, (h - H) / 2);
+              const uint16_t cyan = Rgb(0x5A, 0xE0, 0xFF), gold = Rgb(0xFF, 0xD2, 0x3A), pink = Rgb(0xFF, 0x6E, 0xC7);
+              const uint16_t white = Rgb(0xF2, 0xF6, 0xFF), dim = Rgb(0x90, 0xA0, 0xD0), green = Rgb(0x3C, 0xD2, 0x50);
+              char s[48];
+              Hud(cv, W, "20 PERTANYAAN", "", gold, cyan);
+              if (q.status == 0) {
+                  Banner(cv, W, 50, 60, gold);
+                  DrawCentered(cv, "20 PERTANYAAN", W / 2, 58, 1, gold);
+                  DrawCentered(cv, "TIARA MEMIKIRKAN", W / 2, 72, 1, white);
+                  DrawCentered(cv, "SESUATU", W / 2, 82, 1, white);
+                  DrawCentered(cv, "BICARA LALU BILANG", W / 2, 94, 1, phase ? cyan : dim);
+                  DrawCentered(cv, "AYO MULAI", W / 2, 104, 1, phase ? cyan : dim);
+                  return;
+              }
+              DrawCentered(cv, q.cat, W / 2, 22, 1, cyan);
+              snprintf(s, sizeof(s), "%d", q.n);
+              DrawCentered(cv, s, W / 2, 36, 3, white);
+              DrawCentered(cv, "DARI 20 PERTANYAAN", W / 2, 62, 1, dim);
+              for (int i = 0; i < Q20::kMax; i++) {
+                  int cx = 14 + (i % 5) * 22, cy = 80 + (i / 5) * 16;
+                  uint16_t c = Rgb(0x2A, 0x34, 0x6A);
+                  if (i < q.n) c = q.ans[i] == 1 ? green : (q.ans[i] == 2 ? pink : gold);
+                  cv.Rect(cx, cy, 18, 12, c);
+                  if (i == q.n && q.status == 1) cv.Rect(cx, cy + 10, 18, 2, phase ? gold : dim);
+              }
+              if (q.status == 1) {
+                  DrawCentered(cv, "HIJAU YA MERAH TIDAK", W / 2, 148, 1, dim);
+              } else {
+                  Banner(cv, W, 56, 40, q.status == 2 ? green : pink);
+                  DrawCentered(cv, q.status == 2 ? "KAMU MENANG" : "TIARA MENANG", W / 2, 70, 1, q.status == 2 ? green : pink);
+              }
+              (void)H;
+          }
+
+          // ---------------------------------------------------------------- Tangga Kata
+
+          struct Ladder {
+              static const int kMaxW = 16, kLen = 6;
+              char w[kMaxW][kLen + 1] = {};
+              uint8_t by[kMaxW] = {};  // 1 kamu, 2 Tiara, 0 kata awal
+              int n = 0;
+              char target[kLen + 1] = "";
+              int len = 0;
+              int status = 0;  // 0 belum mulai, 1 main, 2 selesai (menang)
+              int best_steps = 0;
+
+              enum Result { kOk = 0, kNotOneLetter = 1, kRepeat = 2, kBadWord = 3, kWon = 4, kNotPlaying = 5, kFull = 6 };
+
+              static bool Clean(const char* in, char* out, int cap) {  // huruf A-Z saja, kapital
+                  int k = 0;
+                  for (const char* p = in == nullptr ? "" : in; *p; p++) {
+                      char c = *p;
+                      if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+                      if (c < 'A' || c > 'Z') return false;
+                      if (k + 1 >= cap) return false;
+                      out[k++] = c;
+                  }
+                  out[k] = 0;
+                  return k > 0;
+              }
+
+              int Diff(const char* a, const char* b) const {
+                  int d = 0;
+                  for (int i = 0; i < len; i++) d += a[i] != b[i];
+                  return d;
+              }
+
+              // false bila kata awal/tujuan tidak valid (huruf saja, 3 sampai 6 huruf, sama panjang, berbeda)
+              bool Start(const char* start, const char* tgt) {
+                  char a[kLen + 2], t[kLen + 2];
+                  if (!Clean(start, a, sizeof(a)) || !Clean(tgt, t, sizeof(t))) return false;
+                  int la = (int)strlen(a), lt = (int)strlen(t);
+                  if (la < 3 || la > kLen || la != lt || strcmp(a, t) == 0) return false;
+                  len = la;
+                  memset(w, 0, sizeof(w));
+                  memset(by, 0, sizeof(by));
+                  strcpy(w[0], a);
+                  strcpy(target, t);
+                  n = 1;
+                  status = 1;
+                  return true;
+              }
+
+              Result Play(const char* word, int who) {
+                  if (status != 1) return kNotPlaying;
+                  char c[kLen + 2];
+                  if (!Clean(word, c, sizeof(c)) || (int)strlen(c) != len) return kBadWord;
+                  for (int i = 0; i < n; i++) {
+                      if (strcmp(w[i], c) == 0) return kRepeat;
+                  }
+                  if (Diff(w[n - 1], c) != 1) return kNotOneLetter;
+                  if (n >= kMaxW) return kFull;
+                  strcpy(w[n], c);
+                  by[n] = (uint8_t)(who == 2 ? 2 : 1);
+                  n++;
+                  if (strcmp(c, target) == 0) {
+                      status = 2;
+                      if (best_steps == 0 || n - 1 < best_steps) best_steps = n - 1;
+                      return kWon;
+                  }
+                  return kOk;
+              }
+
+              bool Undo() {
+                  if (status != 1 || n <= 1) return false;
+                  n--;
+                  memset(w[n], 0, sizeof(w[n]));
+                  by[n] = 0;
+                  return true;
+              }
+
+              int Steps() const { return n - 1; }
+              int LeftToTarget() const { return status == 0 ? 0 : Diff(w[n - 1], target); }
+              int NextWho() const { return n <= 1 ? 1 : (by[n - 1] == 1 ? 2 : 1); }  // giliran berikutnya
+          };
+
+          inline void DrawWordBoxes(Canvas& cv, const char* word, int len, int x, int y, uint16_t box, uint16_t text, const char* prev) {
+              for (int i = 0; i < len; i++) {
+                  bool changed = prev != nullptr && word[i] != prev[i];
+                  cv.Rect(x + i * 13, y, 11, 11, changed ? Rgb(0xFF, 0xD2, 0x3A) : box);
+                  char s[2] = {word[i], 0};
+                  DrawText(cv, s, x + i * 13 + 3, y + 2, 1, changed ? Rgb(0x20, 0x14, 0x00) : text);
+              }
+          }
+
+          inline void RenderLadder(uint16_t* buf, int w, int h, const Ladder& l, int phase) {
+              const int W = 128, H = 160;
+              VGrad(buf, w, h, 0, h, 0x12, 0x16, 0x3A, 0x08, 0x0A, 0x20);
+              Canvas cv(buf, w, h, (w - W) / 2, (h - H) / 2);
+              const uint16_t cyan = Rgb(0x5A, 0xE0, 0xFF), gold = Rgb(0xFF, 0xD2, 0x3A), pink = Rgb(0xFF, 0x6E, 0xC7);
+              const uint16_t white = Rgb(0xF2, 0xF6, 0xFF), dim = Rgb(0x90, 0xA0, 0xD0), green = Rgb(0x3C, 0xD2, 0x50);
+              char s[48];
+              Hud(cv, W, "TANGGA KATA", "", gold, cyan);
+              if (l.status == 0) {
+                  Banner(cv, W, 46, 66, gold);
+                  DrawCentered(cv, "TANGGA KATA", W / 2, 54, 1, gold);
+                  DrawCentered(cv, "UBAH SATU HURUF", W / 2, 68, 1, white);
+                  DrawCentered(cv, "TIAP GILIRAN", W / 2, 78, 1, white);
+                  DrawCentered(cv, "BICARA LALU BILANG", W / 2, 92, 1, phase ? cyan : dim);
+                  DrawCentered(cv, "AYO MAIN TANGGA", W / 2, 102, 1, phase ? cyan : dim);
+                  return;
+              }
+              DrawText(cv, "TUJUAN", 8, 21, 1, dim);
+              DrawWordBoxes(cv, l.target, l.len, 50, 18, green, Rgb(0x08, 0x20, 0x10), nullptr);
+              cv.Rect(6, 32, W - 12, 1, Rgb(0x2E, 0x4A, 0x9A));
+              const int rows = 7;
+              int first = l.n > rows ? l.n - rows : 0;
+              for (int i = first; i < l.n; i++) {
+                  int y = 36 + (i - first) * 13;
+                  bool last = i == l.n - 1;
+                  DrawWordBoxes(cv, l.w[i], l.len, 8, y, last ? Rgb(0x32, 0x2A, 0x7A) : Rgb(0x1E, 0x28, 0x5A), white, i > 0 ? l.w[i - 1] : nullptr);
+                  if (l.by[i] != 0) DrawText(cv, l.by[i] == 1 ? "KAMU" : "TIARA", 90, y + 2, 1, l.by[i] == 1 ? cyan : pink);
+                  else DrawText(cv, "AWAL", 90, y + 2, 1, dim);
+              }
+              if (l.status == 2) {
+                  Banner(cv, W, 102, 40, green);
+                  DrawCentered(cv, "SAMPAI TUJUAN", W / 2, 110, 1, green);
+                  snprintf(s, sizeof(s), "%d LANGKAH", l.Steps());
+                  DrawCentered(cv, s, W / 2, 124, 1, white);
+              } else {
+                  snprintf(s, sizeof(s), "LANGKAH %d BEDA %d", l.Steps(), l.LeftToTarget());
+                  DrawCentered(cv, s, W / 2, 134, 1, dim);
+                  int who = l.NextWho();
+                  snprintf(s, sizeof(s), "GILIRAN %s", who == 1 ? "KAMU" : "TIARA");
+                  DrawCentered(cv, s, W / 2, 146, 1, who == 1 ? cyan : pink);
+              }
+          }
+
+          // ---------------------------------------------------------------- Sambung Kata
+
+          struct Chain {
+              static const int kMaxW = 24, kLen = 14;
+              char w[kMaxW][kLen + 1] = {};
+              uint8_t by[kMaxW] = {};
+              int n = 0;
+              int pts_p = 0, pts_t = 0;
+              int status = 0;  // 0 belum mulai, 1 main, 2 selesai
+              int loser = 0;   // 1 kamu kalah, 2 Tiara kalah
+
+              enum Result { kOk = 0, kWrongStart = 1, kRepeat = 2, kBadWord = 3, kNotPlaying = 4 };
+
+              static bool Clean(const char* in, char* out, int cap) {
+                  int k = 0;
+                  for (const char* p = in == nullptr ? "" : in; *p; p++) {
+                      char c = *p;
+                      if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+                      if (c < 'A' || c > 'Z') return false;
+                      if (k + 1 >= cap) return false;
+                      out[k++] = c;
+                  }
+                  out[k] = 0;
+                  return k > 0;
+              }
+
+              void Start() {
+                  memset(w, 0, sizeof(w));
+                  memset(by, 0, sizeof(by));
+                  n = 0;
+                  pts_p = pts_t = 0;
+                  status = 1;
+                  loser = 0;
+              }
+
+              char NeedLetter() const { return n == 0 ? 0 : w[n - 1][strlen(w[n - 1]) - 1]; }
+
+              Result Play(const char* word, int who) {
+                  if (status != 1) return kNotPlaying;
+                  char c[kLen + 2];
+                  if (!Clean(word, c, sizeof(c)) || strlen(c) < 3) return kBadWord;
+                  if (n > 0 && c[0] != NeedLetter()) return kWrongStart;
+                  for (int i = 0; i < n; i++) {
+                      if (strcmp(w[i], c) == 0) return kRepeat;
+                  }
+                  if (n >= kMaxW) {  // papan penuh: geser, kata lama tetap dianggap terpakai lewat batas jumlah
+                      for (int i = 1; i < kMaxW; i++) {
+                          strcpy(w[i - 1], w[i]);
+                          by[i - 1] = by[i];
+                      }
+                      n = kMaxW - 1;
+                  }
+                  strcpy(w[n], c);
+                  by[n] = (uint8_t)(who == 2 ? 2 : 1);
+                  n++;
+                  if (who == 2) pts_t++;
+                  else pts_p++;
+                  return kOk;
+              }
+
+              void End(int loser_who) {
+                  status = 2;
+                  loser = loser_who;
+              }
+          };
+
+          inline void RenderChain(uint16_t* buf, int w, int h, const Chain& c, int phase) {
+              const int W = 128, H = 160;
+              VGrad(buf, w, h, 0, h, 0x16, 0x12, 0x3C, 0x08, 0x08, 0x22);
+              Canvas cv(buf, w, h, (w - W) / 2, (h - H) / 2);
+              const uint16_t cyan = Rgb(0x5A, 0xE0, 0xFF), gold = Rgb(0xFF, 0xD2, 0x3A), pink = Rgb(0xFF, 0x6E, 0xC7);
+              const uint16_t white = Rgb(0xF2, 0xF6, 0xFF), dim = Rgb(0x90, 0xA0, 0xD0), green = Rgb(0x3C, 0xD2, 0x50);
+              char s[48];
+              Hud(cv, W, "SAMBUNG KATA", "", gold, cyan);
+              if (c.status == 0) {
+                  Banner(cv, W, 46, 66, gold);
+                  DrawCentered(cv, "SAMBUNG KATA", W / 2, 54, 1, gold);
+                  DrawCentered(cv, "AWALI DENGAN HURUF", W / 2, 68, 1, white);
+                  DrawCentered(cv, "AKHIR KATA TADI", W / 2, 78, 1, white);
+                  DrawCentered(cv, "BICARA LALU BILANG", W / 2, 92, 1, phase ? cyan : dim);
+                  DrawCentered(cv, "AYO SAMBUNG KATA", W / 2, 102, 1, phase ? cyan : dim);
+                  return;
+              }
+              snprintf(s, sizeof(s), "KAMU %d", c.pts_p);
+              DrawText(cv, s, 6, 20, 1, cyan);
+              snprintf(s, sizeof(s), "TIARA %d", c.pts_t);
+              DrawText(cv, s, W - 6 - TextWidth(s, 1), 20, 1, pink);
+              const int rows = 8;
+              int first = c.n > rows ? c.n - rows : 0;
+              for (int i = first; i < c.n; i++) {
+                  int y = 34 + (i - first) * 11;
+                  bool last = i == c.n - 1;
+                  int len = (int)strlen(c.w[i]);
+                  uint16_t col = c.by[i] == 1 ? cyan : pink;
+                  if (last) cv.Rect(4, y - 2, W - 8, 11, Rgb(0x28, 0x24, 0x6A));
+                  DrawText(cv, c.w[i], 8, y, 1, last ? white : col);
+                  char tail[2] = {c.w[i][len - 1], 0};
+                  DrawText(cv, tail, 8 + (len - 1) * 6, y, 1, gold);
+                  DrawText(cv, c.by[i] == 1 ? "K" : "T", W - 14, y, 1, col);
+              }
+              if (c.status == 1) {
+                  char need = c.NeedLetter();
+                  if (need != 0) {
+                      snprintf(s, sizeof(s), "HURUF %c", need);
+                      DrawCentered(cv, s, W / 2, 130, 2, gold);
+                  } else {
+                      DrawCentered(cv, "KATA BEBAS", W / 2, 132, 1, gold);
+                  }
+                  DrawCentered(cv, "SAMBUNG HURUF EMAS", W / 2, 150, 1, dim);
+              } else {
+                  Banner(cv, W, 116, 30, c.loser == 2 ? green : pink);
+                  DrawCentered(cv, c.loser == 2 ? "KAMU MENANG" : (c.loser == 1 ? "TIARA MENANG" : "SELESAI"), W / 2, 126, 1, c.loser == 2 ? green : pink);
+              }
+              (void)H;
+          }
+
+          }  // namespace fun
+          CPP15
           cat > /tmp/bell.b64 <<'B64END'
           T2dnUwACAAAAAAAAAAAU5RnJAAAAAHWiW5QBE09wdXNIZWFkAQE4AYC7AAAAAABPZ2dTAAAAAAAAAAAAABTlGckBAAAATPzy8wE+
           T3B1c1RhZ3MNAAAATGF2ZjYwLjE2LjEwMAEAAAAdAAAAZW5jb2Rlcj1MYXZjNjAuMzEuMTAyIGxpYm9wdXNPZ2dTAABAvwAAAAAA
@@ -5673,15 +6708,12 @@ jobs:
           h = re.sub(r"(#define VOLUME_DOWN_BUTTON_GPIO\s+)\S+", r"\g<1>GPIO_NUM_11", h)
           h = ganti(h, "#define VOLUME_DOWN_BUTTON_GPIO GPIO_NUM_11\n",
                     "#define VOLUME_DOWN_BUTTON_GPIO GPIO_NUM_11\n"
-                    "#define TALK_BUTTON_GPIO        GPIO_NUM_12\n"
                     "#define SLEEP_BUTTON_GPIO       GPIO_NUM_13\n"
                     "#define BATTERY_ADC_CHANNEL     ADC_CHANNEL_0   // GPIO 1\n"
                     "#define GAME_UP_GPIO            GPIO_NUM_8\n"
                     "#define GAME_DOWN_GPIO          GPIO_NUM_9\n"
-                    "#define GAME_LEFT_GPIO          GPIO_NUM_14\n"
-                    "#define GAME_RIGHT_GPIO         GPIO_NUM_17\n"
-                    "#define GAME_ACTION_GPIO        GPIO_NUM_2\n"
-                    "#define GAME_ACTION2_GPIO       GPIO_NUM_38\n", "config.h tombol")
+                    "#define GAME_ACTION_GPIO        GPIO_NUM_14\n"
+                    "#define GAME_ACTION2_GPIO       GPIO_NUM_17\n", "config.h tombol")
           tulis(D + "config.h", h)
 
           # ---------- compact_wifi_board_lcd.cc ----------
@@ -5741,6 +6773,7 @@ jobs:
                     '#include <freertos/FreeRTOS.h>\n'
                     '#include <freertos/task.h>\n'
                     '#include <driver/gpio.h>\n'
+                    '#include <esp_log.h>\n'
                     '#include <driver/rtc_io.h>\n'
                     '#include <esp_sleep.h>\n'
                     '#include <ctime>\n', "include")
@@ -5761,14 +6794,11 @@ jobs:
           c = ganti(c, "Button boot_button_;",
                     "WakeCleanup wake_cleanup_;\n"
                     "    Button boot_button_;\n"
-                    "    Button talk_button_;\n"
                     "    Button up_button_;\n"
                     "    Button down_button_;\n"
                     "    Button sleep_button_;\n"
                     "    Button game_up_button_;\n"
                     "    Button game_down_button_;\n"
-                    "    Button game_left_button_;\n"
-                    "    Button game_right_button_;\n"
                     "    Button game_action_button_;\n"
                     "    Button game_action2_button_;\n"
                     "    Screensaver* screensaver_ = nullptr;\n"
@@ -5777,18 +6807,24 @@ jobs:
 
           c = ganti(c, "boot_button_(BOOT_BUTTON_GPIO) {",
                     "boot_button_(BOOT_BUTTON_GPIO),\n"
-                    "        talk_button_(TALK_BUTTON_GPIO),\n"
                     "        up_button_(VOLUME_UP_BUTTON_GPIO),\n"
                     "        down_button_(VOLUME_DOWN_BUTTON_GPIO),\n"
                     "        sleep_button_(SLEEP_BUTTON_GPIO),\n"
                     "        game_up_button_(GAME_UP_GPIO),\n"
                     "        game_down_button_(GAME_DOWN_GPIO),\n"
-                    "        game_left_button_(GAME_LEFT_GPIO),\n"
-                    "        game_right_button_(GAME_RIGHT_GPIO),\n"
                     "        game_action_button_(GAME_ACTION_GPIO),\n"
                     "        game_action2_button_(GAME_ACTION2_GPIO) {", "konstruktor")
 
           METODE = """bool Game(Hiburan::Tombol tombol) {
+                  static const char* const kNama[] = {"BICARA gpio0", "VOL+ gpio10", "VOL- gpio11", "TIDUR gpio13",
+                                                      "ATAS gpio8", "BAWAH gpio9", "-", "-",
+                                                      "AKSI1 gpio14", "AKSI2 gpio17"};
+                  int idx = static_cast<int>(tombol);
+                  ESP_LOGW("TOMBOL", "ditekan: %s | level 8=%d 9=%d 14=%d 17=%d 10=%d 11=%d 13=%d",
+                           (idx >= 0 && idx < 10) ? kNama[idx] : "?",
+                           gpio_get_level(GPIO_NUM_8),
+                           gpio_get_level(GPIO_NUM_9), gpio_get_level(GPIO_NUM_14), gpio_get_level(GPIO_NUM_17),
+                           gpio_get_level(GPIO_NUM_10), gpio_get_level(GPIO_NUM_11), gpio_get_level(GPIO_NUM_13));
                   return hiburan_ != nullptr && hiburan_->OnButton(tombol);
               }
 
@@ -5861,14 +6897,6 @@ jobs:
               }
 
               void InitializeButtons() {
-                  talk_button_.OnClick([this]() {
-                      if (Game(Hiburan::Tombol::kBicara)) {
-                          Activity();
-                          return;
-                      }
-                      Activity();
-                      Application::GetInstance().ToggleChatState();
-                  });
                   up_button_.OnClick([this]() {
                       if (!Game(Hiburan::Tombol::kNaik)) UbahVolume(10);
                   });
@@ -5890,14 +6918,18 @@ jobs:
                   // Lima tombol khusus game: bereaksi saat ditekan (bukan dilepas) agar game terasa responsif.
                   game_up_button_.OnPressDown([this]() { Activity(); Game(Hiburan::Tombol::kAtas); });
                   game_down_button_.OnPressDown([this]() { Activity(); Game(Hiburan::Tombol::kBawah); });
-                  game_left_button_.OnPressDown([this]() { Activity(); Game(Hiburan::Tombol::kKiri); });
-                  game_right_button_.OnPressDown([this]() { Activity(); Game(Hiburan::Tombol::kKanan); });
                   game_action_button_.OnPressDown([this]() { Activity(); Game(Hiburan::Tombol::kAksi); });
                   game_action2_button_.OnPressDown([this]() { Activity(); Game(Hiburan::Tombol::kAksi2); });
           """
           c = ganti(c, "void InitializeButtons() {\n", METODE, "InitializeButtons")
+          # Tombol bicara = tombol BOOT (GPIO 0)
           c = ganti(c, "boot_button_.OnClick([this]() {\n",
-                    "boot_button_.OnClick([this]() {\n            Activity();\n", "boot click")
+                    "boot_button_.OnClick([this]() {\n"
+                    "            if (Game(Hiburan::Tombol::kBicara)) {\n"
+                    "                Activity();\n"
+                    "                return;\n"
+                    "            }\n"
+                    "            Activity();\n", "boot click")
 
           c = ganti(c, "        InitializeTools();\n",
                     "        InitializeTools();\n        screensaver_ = new Screensaver(display_);\n        alarm_ = new AlarmManager(display_);\n"

@@ -1,0 +1,25 @@
+{
+ "items": [
+  {
+   "build": 9,
+   "size": 2908064,
+   "date": "2026-12-26",
+   "file": "tiara-9.bin",
+   "note": "Over the air v2"
+  },
+  {
+   "build": 8,
+   "size": 3130816,
+   "date": "2026-12-26",
+   "file": "tiara-8.bin",
+   "note": "Over the air wb"
+  },
+  {
+   "build": 7,
+   "size": 3130272,
+   "date": "2026-12-26",
+   "file": "tiara-7.bin",
+   "note": "BT Diagnosa"
+  }
+ ]
+}

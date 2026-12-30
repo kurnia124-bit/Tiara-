@@ -1,0 +1,25 @@
+{
+ "items": [
+  {
+   "build": 10,
+   "size": 2963200,
+   "date": "2026-12-30",
+   "file": "tiara-10.bin",
+   "note": "Over the air F3D"
+  },
+  {
+   "build": 1,
+   "size": 2915360,
+   "date": "2026-12-28",
+   "file": "tiara-1.bin",
+   "note": "Over the air v2.1"
+  },
+  {
+   "build": 9,
+   "size": 2908064,
+   "date": "2026-12-26",
+   "file": "tiara-9.bin",
+   "note": "Over the air v2"
+  }
+ ]
+}
